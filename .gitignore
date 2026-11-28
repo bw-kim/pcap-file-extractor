@@ -1,0 +1,8 @@
+# 캡처 파일과 추출 결과는 올리지 않는다
+*.pcap
+*.pcapng
+*.cap
+*_files/
+result/
+files.csv
+__pycache__/
