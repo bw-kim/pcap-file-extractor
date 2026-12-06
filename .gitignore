@@ -6,3 +6,12 @@
 result/
 files.csv
 __pycache__/
+*.pvidx
+*.pvidx.part
+*.pvidx.body
+*.pvidx.body-journal
+*_export/
+# 러스트 색인기: 빌드 결과물은 올리지 않는다(python native/build.py로 만든다)
+native/pvindex/target/
+/pvindex.exe
+/pvindex

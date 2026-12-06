@@ -1,0 +1,13 @@
+[package]
+name = "pvindex"
+version = "0.1.0"
+edition = "2021"
+description = "pcap/pcapng 색인기: pcap_index.py의 build_index와 같은 색인(SQLite)을 만든다"
+
+# 외부 크레이트를 쓰지 않는다. SQLite는 파이썬에 들어 있는 sqlite3.dll을 실행할 때 불러 쓴다.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

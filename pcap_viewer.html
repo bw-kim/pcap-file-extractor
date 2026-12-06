@@ -1,0 +1,1473 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pcap 뷰어</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --line: #dfe3e8; --text: #1c2430; --muted: #66707d;
+  --accent: #1f6feb; --accent-soft: #e7f0ff; --hover: #f0f3f7; --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e;
+  --req: #eef6ff; --resp: #f3faf3; --mono: ui-monospace, "Cascadia Mono", Consolas, "D2Coding", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12161c; --panel: #1a2029; --line: #2c3440; --text: #e3e8ee; --muted: #94a0ad;
+    --accent: #6ea8ff; --accent-soft: #1c2c47; --hover: #222a35; --ok: #56d364; --warn: #e3b341; --bad: #ff7b72;
+    --req: #18263a; --resp: #17281c;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  display: flex; flex-direction: column; }
+button, input, select { font: inherit; color: inherit; }
+button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+button:hover { background: var(--hover); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+input, select { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+header { padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+  display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: baseline; }
+header h1 { font-size: 16px; margin: 0; }
+header .stat { color: var(--muted); font-size: 13px; }
+header .stat b { color: var(--text); font-weight: 600; }
+
+#progress { padding: 40px 16px; text-align: center; }
+#progress .bar { width: min(520px, 90%); height: 10px; margin: 14px auto; background: var(--line); border-radius: 5px; overflow: hidden; }
+#progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+
+#toolbar { padding: 8px 16px 6px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+#listbar { padding: 0 16px 8px; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: 13px; }
+.grp { display: inline-flex; gap: 6px; align-items: center; }
+#helpBtn { margin-left: 4px; padding: 5px 10px; }
+.tabs { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.tabs button { border: 0; border-radius: 0; padding: 5px 16px; }
+.tabs button.on { background: var(--accent); color: #fff; }
+#toolbar input { width: 130px; }
+#toolbar input.wide { width: 200px; }
+#toolbar input.narrow { width: 80px; }
+#toolbar input.when { width: 205px; }
+#trange { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; flex-wrap: wrap; }
+#tz { color: var(--muted); }
+#toolbar input.query { flex: 1; min-width: 300px; font-family: var(--mono); }
+#qmsg { padding: 0 16px 8px; font-size: 13px; color: var(--muted); }
+#qmsg.err { color: var(--bad); }
+#help { margin: 2px 16px 10px; padding: 4px 16px 10px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; font-size: 13px; max-height: 45vh; overflow: auto; }
+#help .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 0 28px; }
+#help h3 { font-size: 13px; margin: 12px 0 4px; }
+#help p { margin: 4px 0; }
+#help ul { margin: 4px 0; padding-left: 18px; }
+#help li { margin: 3px 0; cursor: pointer; }
+#help li:hover code { background: var(--accent-soft); }
+code { font-family: var(--mono); font-size: 12.5px; background: var(--hover); padding: 1px 5px; border-radius: 4px; }
+table.plain td { white-space: normal; font-family: inherit; max-width: none; border: 0; padding: 3px 12px 3px 0; vertical-align: top; }
+table.plain tr { cursor: default; } table.plain tr:hover { background: none; }
+#count { color: var(--muted); margin-left: auto; font-size: 13px; }
+
+main { flex: 1; min-height: 0; display: flex; }
+#list { flex: 1; min-width: 0; overflow: auto; background: var(--panel); border-top: 1px solid var(--line); }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { padding: 4px 10px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
+th { position: sticky; top: 0; background: var(--panel); cursor: pointer; user-select: none; font-weight: 600; z-index: 1; }
+th:hover { color: var(--accent); }
+th { overflow: hidden; text-overflow: ellipsis; }
+th .rz { position: absolute; top: 0; right: 0; width: 7px; height: 100%; cursor: col-resize; }
+th .rz:hover, th .rz.on { background: var(--accent); opacity: .5; }
+th.drop { box-shadow: inset 3px 0 0 var(--accent); }
+th .fb { margin-left: 5px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-weight: 400; font-size: 11px; }
+th .fb:hover { color: var(--accent); border-color: var(--accent); }
+th .fb.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#fpop { position: fixed; z-index: 15; width: 310px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.25); font-size: 13px; }
+#fpop[hidden] { display: none; }
+#fpop h4 { margin: 0 0 8px; font-size: 13px; font-family: var(--mono); word-break: break-all; }
+#fpop .line { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; flex-wrap: wrap; }
+#fpop .line input[type=text], #fpop .line input[type=number] { flex: 1; min-width: 0; width: 60px; }
+#fpop .vals { border: 1px solid var(--line); border-radius: 6px; max-height: 240px; overflow: auto; margin-bottom: 8px; }
+#fpop .vals label { display: flex; gap: 8px; padding: 2px 8px; align-items: baseline; }
+#fpop .vals label:hover { background: var(--hover); }
+#fpop .vals .v { font-family: var(--mono); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#fpop .vals .n { color: var(--muted); font-size: 12px; }
+#fbar { padding: 0 16px 8px; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: 13px; }
+#fbar[hidden] { display: none; }
+#qwrap { position: relative; flex: 1; min-width: 300px; display: flex; }
+#qwrap input { flex: 1; width: 100%; }
+#qsug { position: absolute; left: 0; min-width: 100%; width: max-content; max-width: min(760px, 92vw); top: calc(100% + 2px); z-index: 12; max-height: 55vh; overflow: auto; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.25); padding: 4px 0; font-size: 13px; }
+#qsug[hidden] { display: none; }
+#qsug .sg { display: flex; gap: 12px; padding: 4px 12px; cursor: pointer; align-items: baseline; }
+#qsug .sg:hover { background: var(--accent-soft); }
+#qsug .sg code { background: none; padding: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#qsug .sg span { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+#qsug .sg b { font-weight: 600; white-space: nowrap; min-width: 150px; }
+#cmenu { position: fixed; z-index: 16; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px 0;
+  box-shadow: 0 6px 24px rgba(0,0,0,.25); font-size: 13px; max-width: min(560px, 94vw); }
+#cmenu[hidden] { display: none; }
+#cmenu div { padding: 5px 14px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#cmenu div:hover { background: var(--accent-soft); }
+#cmenu .head { cursor: default; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+#cmenu .head:hover { background: none; }
+#qsug .grp { padding: 6px 12px 2px; color: var(--muted); font-size: 12px; font-weight: 600; }
+#colWrap { position: relative; }
+#colMenu { position: absolute; right: 0; top: 34px; z-index: 6; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 4px; width: 300px; max-height: 60vh; overflow: auto; box-shadow: 0 6px 24px rgba(0,0,0,.2); font-size: 13px; }
+#colMenu[hidden] { display: none; }
+#colMenu label { display: flex; gap: 8px; padding: 3px 10px; }
+#colMenu input { width: auto; }
+#colMenu label:hover { background: var(--hover); }
+#colMenu p { margin: 2px 10px 8px; color: var(--muted); }
+#colMenu .foot { padding: 8px 10px 2px; }
+#toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 20; background: var(--text); color: var(--bg);
+  padding: 8px 16px; border-radius: 8px; font-size: 13px; max-width: 90vw; }
+#toast[hidden] { display: none; }
+pre.json .jk { cursor: pointer; border-radius: 3px; padding: 0 2px; }
+pre.json .jk:hover { background: var(--accent); color: #fff; }
+pre.json .jk.on { background: var(--accent-soft); outline: 1px solid var(--accent); }
+pre.json .jk:hover::after { content: "  + 열로 추가"; font-family: inherit; }
+pre.json .jk.on:hover::after { content: "  − 열에서 빼기"; }
+pre.json .jv { cursor: pointer; border-radius: 3px; }
+pre.json .jv:hover { background: var(--hover); outline: 1px solid var(--line); }
+.hint { font-size: 12px; color: var(--muted); margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.hint + pre.body { border-top: 0; margin-top: 2px; padding-top: 2px; }
+td { font-family: var(--mono); max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+td.num, th.num { text-align: right; }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: var(--hover); }
+tbody tr.sel { background: var(--accent-soft); }
+.s2 { color: var(--ok); } .s3 { color: var(--warn); } .s4, .s5 { color: var(--bad); }
+.tag { font-family: inherit; }
+#more { padding: 10px; text-align: center; color: var(--muted); }
+
+#detail { width: 48%; min-width: 380px; overflow: auto; background: var(--panel); border-left: 1px solid var(--line);
+  border-top: 1px solid var(--line); padding: 0 16px 12px; }
+#detail[hidden] { display: none; }
+@media (max-width: 1000px) {  /* 좁은 창에서는 상세가 화면 전체를 덮는다 */
+  #detail { position: fixed; inset: 0; width: 100%; min-width: 0; z-index: 5; border: 0; }
+}
+#detail .top { display: flex; gap: 6px 8px; align-items: center; position: sticky; top: 0; z-index: 3;
+  background: var(--panel); padding: 8px 0; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+#detail .top .close { font-weight: 600; }
+#detail .top button { white-space: nowrap; }
+#detail h2 { font-size: 14px; margin: 0; flex: 1; min-width: 0; font-family: var(--mono); word-break: break-all; }
+#detail h3 { font-size: 13px; margin: 18px 0 6px; color: var(--muted); font-weight: 600; }
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 14px; font-size: 13px; }
+.facts dt { color: var(--muted); } .facts dd { margin: 0; font-family: var(--mono); word-break: break-all; }
+.note { margin: 10px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--warn); font-size: 13px; }
+details.tx { border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; }
+details.tx > summary { padding: 6px 10px; cursor: pointer; font-family: var(--mono); font-size: 13px; word-break: break-all; }
+details.tx[open] > summary { border-bottom: 1px solid var(--line); }
+details.tx.focus { border-color: var(--accent); }
+.tx-body { padding: 8px 10px; }
+.side { margin-bottom: 10px; border-radius: 6px; padding: 8px 10px; }
+.side.req { background: var(--req); } .side.resp { background: var(--resp); }
+.side .label { font-size: 12px; font-weight: 600; color: var(--muted); display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
+.side .label a { margin-left: auto; color: var(--accent); font-weight: 400; }
+pre { margin: 0; font: 12.5px/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; }
+pre.body { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); max-height: 420px; overflow: auto; }
+.stream .seg { padding: 6px 10px; border-radius: 6px; margin: 4px 0; }
+.stream .c { background: var(--req); } .stream .s { background: var(--resp); }
+.stream .who { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+.muted { color: var(--muted); }
+
+dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text);
+  width: min(760px, 94vw); max-height: 90vh; padding: 0; }
+dialog::backdrop { background: rgba(0, 0, 0, .45); }
+#streamDlg { width: min(1500px, 95vw); height: 90vh; }
+#streamDlg[open] { display: flex; flex-direction: column; }
+#streamDlg .shead { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 10px 14px;
+  border-bottom: 1px solid var(--line); font-size: 13px; }
+#streamDlg h2 { flex: 1; min-width: 260px; padding: 0; border: 0; font-size: 14px; font-family: var(--mono); }
+#streamDlg .close { font-weight: 600; }
+#sNote { padding: 6px 14px 0; font-size: 13px; color: var(--muted); }
+#sNote[hidden] { display: none; }
+#sBody { flex: 1; overflow: auto; padding: 8px 14px 14px; }
+.stx { margin-bottom: 10px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.stx.focus { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.stx .who { font-size: 12px; color: var(--muted); padding: 3px 8px; font-family: var(--mono); }
+.stx pre { margin: 0; padding: 6px 8px; white-space: pre-wrap; word-break: break-all; font-family: var(--mono); font-size: 12.5px; }
+.stx pre.req { background: var(--req); } .stx pre.resp { background: var(--resp); }
+.stx .skip { color: var(--muted); font-style: italic; }
+dialog form { display: flex; flex-direction: column; max-height: 90vh; }
+dialog h2 { font-size: 16px; margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+dialog .content { padding: 14px 18px; overflow: auto; }
+dialog .row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 10px; }
+dialog label { font-size: 13px; }
+dialog .row > label > input[type=text], dialog .row > label > select { display: block; margin-top: 2px; }
+dialog .foot { padding: 12px 18px; border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+#keys { border: 1px solid var(--line); border-radius: 6px; max-height: 320px; overflow: auto; }
+#keys label { display: flex; gap: 8px; padding: 3px 10px; align-items: baseline; }
+#keys label:hover { background: var(--hover); }
+#keys .k { font-family: var(--mono); } #keys .v { color: var(--muted); font-family: var(--mono); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: right; }
+#keys .n { color: var(--muted); font-size: 12px; min-width: 52px; text-align: right; }
+.dlgMsg { font-size: 13px; color: var(--muted); flex: 1; }
+#actions { display: contents; }
+#actions[hidden] { display: none; }
+.chip { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-soft); border: 1px solid var(--line);
+  border-radius: 12px; padding: 1px 4px 1px 10px; font-family: var(--mono); font-size: 12.5px; cursor: pointer; }
+.chip button { border: 0; background: none; padding: 0 5px; border-radius: 10px; line-height: 1.2; }
+#banner, #job { margin: 0 16px 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+  font-size: 13px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+#banner[hidden], #job[hidden] { display: none; }
+#warn { margin: 0 16px 6px; padding: 6px 12px; border: 1px solid var(--warn); border-radius: 8px; font-size: 13px; }
+#warn[hidden] { display: none; }
+#banner { border-color: var(--warn); }
+#job .bar { flex: 1; min-width: 160px; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+#job .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+#job.err { border-color: var(--bad); color: var(--bad); }
+#job ul { flex-basis: 100%; margin: 0; padding-left: 18px; font-family: var(--mono); font-size: 12.5px; max-height: 120px; overflow: auto; }
+td.pick, th.pick { width: 28px; padding-right: 0; }
+th .x { margin-left: 6px; color: var(--muted); font-weight: 400; }
+th .x:hover { color: var(--bad); }
+th.keycol, td.keycol { background: var(--req); }
+tbody tr:hover td.keycol { background: var(--hover); }
+</style>
+<style id="colStyle"></style>
+</head>
+<body>
+<header>
+  <h1 id="title">pcap 뷰어</h1>
+  <span class="stat" id="stats"></span>
+</header>
+
+<div id="warn" hidden></div>
+
+<div id="progress">
+  <div id="progText">색인을 만드는 중…</div>
+  <div class="bar"><i id="progBar"></i></div>
+  <div class="muted">파일을 처음 열 때만 한 번 훑습니다. 다음부터는 바로 열립니다.</div>
+</div>
+
+<div id="app" hidden style="flex:1; min-height:0; display:none; flex-direction:column">
+  <div id="toolbar">
+    <span id="qwrap"><input id="fQuery" class="query" spellcheck="false" autocomplete="off"
+      placeholder="검색식  (누르면 항목·예제가 나옵니다. 목록의 칸을 오른쪽 클릭해도 됩니다)  예: ip.addr == 10.0.0.5 &amp;&amp; http.response.code &gt;= 500"><div id="qsug" hidden></div>
+      <button type="button" id="helpBtn" aria-expanded="false" title="검색식 도움말">?</button></span>
+    <span class="grp"><input id="fKw" class="wide" placeholder="본문에 포함된 글자"
+      title="요청·응답 데이터 안에서 글자를 찾습니다. 파일 전체를 한 번 훑으므로 큰 파일은 시간이 걸립니다.">
+    <select id="fKwSide" title="어느 쪽 데이터에서 찾을지">
+      <option value="any">요청·응답 모두</option><option value="req">요청에서</option><option value="resp">응답에서</option>
+    </select></span>
+    <span id="trange" title="이 기간의 것만 봅니다. 연결은 기간에 걸친 것, HTTP 요청·파일은 요청 시각 기준">기간
+      <input type="datetime-local" id="fFrom" class="when" step="1"> ~
+      <input type="datetime-local" id="fTo" class="when" step="1">
+      <span id="tz"></span></span>
+    <span class="grp"><button type="button" id="apply" class="primary">필터</button>
+    <button type="button" id="reset">초기화</button></span>
+  </div>
+  <div id="help" hidden>
+    <div class="cols">
+      <div>
+        <h3>쓰는 법</h3>
+        <p><code>항목 연산자 값</code>을 <code>&amp;&amp;</code>(and), <code>||</code>(or), <code>!</code>(not), 괄호로 묶습니다.
+          글자 비교와 <code>contains</code>는 대소문자를 가리지 않습니다.</p>
+        <p>연산자: <code>==</code> <code>!=</code> <code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code>
+          <code>contains</code> <code>matches</code>(정규식) <code>in {a b c}</code></p>
+        <h3>예시 (누르면 바로 적용)</h3>
+        <ul id="examples">
+          <li><code>ip.addr == 10.20.0.10 &amp;&amp; tcp.port == 80</code></li>
+          <li><code>ip.src == 192.168.0.0/16 &amp;&amp; !(tcp.dstport in {80 443})</code></li>
+          <li><code>http.response.code &gt;= 500 || http.response.code == 404</code></li>
+          <li><code>http.request.method == POST &amp;&amp; http.request.uri contains "login"</code></li>
+          <li><code>tls &amp;&amp; tls.sni contains "github"</code></li>
+          <li><code>bytes &gt; 10mb &amp;&amp; !tls</code></li>
+          <li><code>http.request.uri matches "\.(php|env)$"</code></li>
+          <li><code>response contains "token" &amp;&amp; http.host == "auth.shop.test:8080"</code></li>
+          <li><code>resp.code == 500 &amp;&amp; resp.message contains "timeout"</code></li>
+          <li><code>resp.data.name &amp;&amp; ip.src != 10.0.0.0/8</code></li>
+          <li><code>http.file contains ".zip" || http.content_type contains "pdf"</code></li>
+        </ul>
+      </div>
+      <div>
+        <h3>항목</h3>
+        <table class="plain">
+          <tr><td><code>ip.addr</code> <code>ip.src</code> <code>ip.dst</code></td><td>IP. 대역(<code>10.0.0.0/8</code>)과 <code>192.168.*</code> 가능. src는 출발지, dst는 목적지</td></tr>
+          <tr><td><code>tcp.port</code> <code>udp.port</code> <code>port</code><br><code>tcp.srcport</code> <code>tcp.dstport</code></td><td>포트</td></tr>
+          <tr><td><code>http</code> <code>tls</code> <code>dns</code> <code>tcp</code> <code>udp</code> …</td><td>이름만 쓰면 그 프로토콜인 연결</td></tr>
+          <tr><td><code>bytes</code> <code>pkts</code> <code>duration</code></td><td>연결의 크기(<code>10mb</code>처럼 가능), 패킷 수, 지속 시간(초)</td></tr>
+          <tr><td><code>host</code> <code>tls.sni</code></td><td>접속 도메인(HTTP Host 또는 TLS SNI)</td></tr>
+          <tr><td><code>http.request.method</code> <code>http.host</code><br><code>http.request.uri</code> <code>http.request.full_uri</code></td><td>HTTP 요청</td></tr>
+          <tr><td><code>http.response.code</code> <code>http.content_type</code><br><code>http.content_length</code></td><td>HTTP 응답. 상태는 <code>== 5xx</code>도 가능</td></tr>
+          <tr><td><code>request contains "글자"</code><br><code>response contains "글자"</code><br><code>payload contains "글자"</code></td><td>주고받은 데이터 안의 글자. 파일 전체를 훑습니다. 압축·암호화된 내용과 패킷 경계에 걸친 글자는 찾지 못합니다</td></tr>
+          <tr><td><code>resp.키</code> <code>req.키</code></td><td>응답·요청 JSON 본문의 값. 중첩은 <code>resp.data.user.name</code>, 배열 순번은 <code>resp.items.0.id</code>.
+            이름만 쓰면 "그 키가 있다". 본문을 먼저 읽어야 하며(자동으로 물어봅니다), 'HTTP 요청' 탭의 <b>본문 키 열 추가</b>로 열에도 넣을 수 있습니다</td></tr>
+          <tr><td><code>http.file</code></td><td>응답이 내려준 파일 이름(Content-Disposition)</td></tr>
+        </table>
+        <p class="muted">연결 탭에서 HTTP 항목을 쓰면 "그런 요청이 하나라도 있는 연결"을 찾습니다.</p>
+      </div>
+    </div>
+  </div>
+  <div id="listbar">
+    <div class="tabs" role="tablist">
+      <button type="button" id="tabFlows" class="on">연결</button>
+      <button type="button" id="tabHttp">HTTP 요청</button>
+      <button type="button" id="tabFiles">파일</button>
+      <button type="button" id="tabHosts">IP별 통계</button>
+    </div>
+    <select id="fSide" class="hosts-only" title="어느 쪽 IP로 묶을지">
+      <option value="c">출발지 기준</option><option value="s">목적지 기준</option>
+    </select>
+    <span id="actions" hidden>
+      <span class="http-only"><button type="button" id="keysBtn">본문 키 열 추가…</button></span>
+      <span class="http-only" id="chips"></span>
+      <label class="files-only"><input type="checkbox" id="fWeb" checked> 웹페이지·API 응답(html, json, js, css) 제외</label>
+      <span class="files-only"><button type="button" id="pickBtn" disabled>선택한 파일 추출</button></span>
+      <span class="files-only"><button type="button" id="allBtn">조건에 맞는 파일 모두 추출</button></span>
+    </span>
+    <span id="count"></span>
+    <span class="http-only"><button type="button" id="exportBtn">CSV로 저장…</button></span>
+    <span id="colWrap"><button type="button" id="colBtn" title="열 보이기·숨기기">열 설정 ▾</button><div id="colMenu" hidden></div></span>
+  </div>
+  <div id="fbar" hidden></div>
+  <div id="qmsg" hidden></div>
+  <div id="banner" hidden><span id="bannerText"></span><button type="button" id="bannerBtn" class="primary">본문 읽기</button></div>
+  <div id="job" hidden></div>
+  <main>
+    <div id="list">
+      <table><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table>
+      <div id="more"></div>
+    </div>
+    <aside id="detail" hidden></aside>
+  </main>
+</div>
+
+<div id="toast" hidden></div>
+<div id="fpop" hidden></div>
+<div id="cmenu" hidden></div>
+<dialog id="streamDlg">
+  <div class="shead">
+    <h2 id="sTitle"></h2>
+    <label title="이보다 큰 본문(그림, 큰 페이지 등)은 내용을 빼고 크기만 적습니다">본문 최대
+      <select id="sMax"><option value="4096">4 KB</option><option value="16384">16 KB</option><option value="65536">64 KB</option>
+        <option value="262144">256 KB</option><option value="1048576">1 MB</option></select></label>
+    <select id="sSide" title="어느 쪽을 볼지"><option value="">요청·응답 모두</option><option value="req">요청만</option><option value="resp">응답만</option></select>
+    <label><input type="checkbox" id="sPretty" checked> JSON 줄 맞춤</label>
+    <button type="button" id="sOnly" title="목록을 이 연결의 요청만 남게 거릅니다">이 연결만 목록에 보기</button>
+    <button type="button" id="sCopy">모두 복사</button>
+    <button type="button" id="sSave">txt로 저장</button>
+    <button type="button" id="sClose" class="close">닫기 ✕</button>
+  </div>
+  <div id="sNote" hidden></div>
+  <div id="sBody"></div>
+</dialog>
+<dialog id="keysDlg">
+  <form method="dialog">
+    <h2>본문 키를 열로 추가</h2>
+    <div class="content">
+      <div class="row">
+        <span id="kInfo" class="muted"></span>
+        <button type="button" id="kRead" hidden class="primary">본문 읽기</button>
+      </div>
+      <div class="row">
+        <label>키 찾기<input type="text" id="kFind" size="22" placeholder="예: name, phone"></label>
+        <label>배열을 원소마다 한 행으로 풀기<select id="kExplode"></select></label>
+        <label>직접 입력<input type="text" id="kManual" size="24" placeholder="resp.data.user.name"></label>
+        <button type="button" id="kAdd">추가</button>
+      </div>
+      <div id="keys"></div>
+      <div class="row" style="margin-top:12px">
+        <label>저장해 둔 열 설정<select id="kPreset"></select></label>
+        <button type="button" id="kLoad">불러오기</button>
+        <label>이름<input type="text" id="kName" size="18" placeholder="예: 회원조회 유출"></label>
+        <button type="button" id="kSave">지금 열 설정 저장</button>
+      </div>
+    </div>
+    <div class="foot">
+      <span id="kMsg" class="dlgMsg">고른 키가 목록의 열로 붙고, 값이 그 칸에 나옵니다. 검색식에서 <code>resp.키 == 값</code>처럼 조건으로도 쓸 수 있습니다.</span>
+      <button type="button" id="kApply" class="primary">적용</button>
+      <button type="submit">닫기</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="exportDlg">
+  <form method="dialog">
+    <h2>CSV로 저장</h2>
+    <div class="content">
+      <p id="xInfo" style="margin-top:0"></p>
+      <div class="row">
+        <label>저장할 폴더<input type="text" id="xFolder" size="60"></label>
+      </div>
+      <div class="row">
+        <label>파일 이름 앞부분<input type="text" id="xPrefix" size="24"></label>
+      </div>
+      <div class="row">
+        <span>나눠 저장</span>
+        <label><input type="radio" name="xSplit" value="none" checked> 나누지 않음</label>
+        <label><input type="radio" name="xSplit" value="rows"> 행 수로 <input type="number" id="xRows" value="100000" min="1" style="width:110px"> 행마다</label>
+        <label><input type="radio" name="xSplit" value="mb"> 용량으로 <input type="number" id="xMb" value="50" min="0.1" step="any" style="width:80px"> MB마다</label>
+      </div>
+      <p class="muted" style="margin-bottom:0">나눈 파일은 <code>이름_001.csv</code>, <code>_002.csv</code>… 로 저장되고 파일마다 제목 줄이 들어갑니다.
+        출발지 IP별 요청 수·행 수 요약(<code>_요약_IP별.csv</code>)도 함께 만듭니다. 엑셀은 한 시트에 1,048,576행까지만 열립니다.</p>
+    </div>
+    <div class="foot">
+      <span id="xMsg" class="dlgMsg"></span>
+      <button type="button" id="xStart" class="primary">저장 시작</button>
+      <button type="submit">닫기</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids);
+  return node;
+};
+const api = async (path, opts) => {
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+};
+const fmtBytes = n => n == null ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB"
+  : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB";
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+const fmtTime = (ts, withDate = true) => {
+  if (ts == null) return "";
+  const d = new Date(ts * 1000);
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+  return withDate ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}` : time;
+};
+const num = n => n == null ? "" : n.toLocaleString();
+// datetime-local 입력칸 값(이 PC 시간대) <-> 유닉스 초
+const toLocalInput = ts => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const fromLocalInput = value => { const t = new Date(value).getTime(); return isNaN(t) ? null : t / 1000; };
+
+const COLUMNS = {
+  flows: [
+    ["first", "시작 시각", r => fmtTime(r.first)],
+    ["cip", "출발지 IP", r => r.cip], ["cport", "포트", r => r.cport || "", "num"],
+    ["sip", "목적지 IP", r => r.sip], ["sport", "포트", r => r.sport || "", "num"],
+    ["app", "프로토콜", r => r.app],
+    ["pkts", "패킷", r => num(r.pkts), "num"], ["bytes", "크기", r => fmtBytes(r.bytes), "num"],
+    ["c2s", "보낸 본문", r => fmtBytes(r.c2s), "num"], ["s2c", "받은 본문", r => fmtBytes(r.s2c), "num"],
+    ["http", "HTTP 요청", r => r.http || "", "num"], ["info", "Host / 도메인", r => r.info],
+  ],
+  http: [
+    ["ts", "시각", r => fmtTime(r.ts)],
+    ["cip", "출발지 IP", r => r.cip], ["cport", "포트", r => r.cport, "num"],
+    ["sip", "목적지 IP", r => r.sip], ["sport", "포트", r => r.sport, "num"],
+    ["method", "메서드", r => r.method], ["host", "Host", r => r.host], ["uri", "URL", r => r.uri],
+    ["status", "상태", r => r.status ?? "", "num"], ["resp_type", "응답 형식", r => r.resp_type || ""],
+    ["req_len", "요청 길이", r => fmtBytes(r.req_len), "num"], ["resp_len", "응답 길이", r => fmtBytes(r.resp_len), "num"],
+  ],
+};
+const fileName = r => {
+  if (r.fname) return r.fname;
+  const last = (r.path || "").split("/").pop();
+  try { return decodeURIComponent(last); } catch (e) { return last; }
+};
+COLUMNS.files = [
+  ["ts", "시각", r => fmtTime(r.ts)],
+  ["cip", "받아간 IP", r => r.cip], ["cport", "포트", r => r.cport, "num"],
+  ["sip", "서버 IP", r => r.sip], ["sport", "포트", r => r.sport, "num"],
+  ["host", "Host", r => r.host], ["fname", "파일 이름", fileName], ["resp_type", "형식", r => r.resp_type || ""],
+  ["resp_len", "크기", r => fmtBytes(r.resp_len), "num"], ["uri", "URL", r => r.uri],
+];
+COLUMNS.hosts = [
+  ["ip", "IP", r => r.ip],
+  ["flows", "연결 수", r => num(r.flows), "num"], ["peers", "상대 IP 수", r => num(r.peers), "num"],
+  ["ports", "목적지 포트 수", r => num(r.ports), "num"], ["pkts", "패킷", r => num(r.pkts), "num"],
+  ["bytes", "크기", r => fmtBytes(r.bytes), "num"], ["http", "HTTP 요청", r => r.http || "", "num"],
+  ["first", "처음", r => fmtTime(r.first)], ["last", "마지막", r => fmtTime(r.last)],
+];
+const state = { tab: "flows", sort: { flows: ["first", "asc"], http: ["ts", "asc"], files: ["ts", "asc"], hosts: ["flows", "desc"] },
+  offset: 0, total: 0, loading: false, token: 0, selected: null,
+  cols: [], explode: "",      // HTTP 요청 목록에 붙인 본문 키 열, 행으로 풀 배열("resp:경로")
+  picked: new Set(),          // 파일 탭에서 고른 요청 번호
+  filters: { flows: {}, http: {}, files: {} },  // 열 필터: 탭 -> 열 -> { values, contains, min, max }
+  folder: "", autoRead: "", watching: false };
+const AUTO_READ = 20000;      // 안 읽은 본문이 이보다 적으면 묻지 않고 읽는다
+const cellText = v => v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
+// 열 배치(순서, 숨김, 너비)는 탭마다 브라우저에 기억해 둔다
+let layout = {};
+try { layout = JSON.parse(localStorage.getItem("pcapviewer.layout") || "{}"); } catch (e) { /* 처음 상태로 */ }
+const lay = (tab = state.tab) => layout[tab] || (layout[tab] = { order: [], hidden: [], width: {} });
+const saveLayout = () => { try { localStorage.setItem("pcapviewer.layout", JSON.stringify(layout)); } catch (e) { /* 저장 못 해도 동작 */ } };
+const colId = c => c[4] || c[0];
+function allColumns() {  // 숨긴 것까지, 사용자가 정한 순서로
+  let cols = COLUMNS[state.tab];
+  if (state.tab === "http") {
+    const keys = state.cols.map((name, i) => ["c" + i, name, r => cellText(r.c[i]), "keycol", name]);
+    cols = [...cols.slice(0, 9), ...keys, ...cols.slice(9)];  // 키 열은 처음엔 '상태' 바로 뒤
+  }
+  const order = lay().order;
+  if (!order.length) return cols;
+  const rank = id => { const i = order.indexOf(id); return i < 0 ? 1e9 : i; };
+  return cols.map((c, i) => [c, i]).sort((a, b) => rank(colId(a[0])) - rank(colId(b[0])) || a[1] - b[1]).map(x => x[0]);
+}
+const columns = () => allColumns().filter(c => !lay().hidden.includes(colId(c)));
+function applyWidths() {
+  const shift = state.tab === "files" ? 2 : 1, width = lay().width;
+  $("colStyle").textContent = columns().map((c, i) => {
+    const w = width[colId(c)];
+    return w ? `#list th:nth-child(${i + shift}), #list td:nth-child(${i + shift}) { width: ${w}px; min-width: ${w}px; max-width: ${w}px; }` : "";
+  }).join("\n");
+}
+function moveColumn(id, beforeId) {
+  const ids = allColumns().map(colId).filter(x => x !== id);
+  ids.splice(beforeId ? ids.indexOf(beforeId) : ids.length, 0, id);
+  lay().order = ids;
+  saveLayout();
+  reload();
+}
+function hideColumn(id, hide) {
+  const hidden = lay().hidden.filter(x => x !== id);
+  if (hide) hidden.push(id);
+  if (hide && columns().length <= 1) return;
+  lay().hidden = hidden;
+  saveLayout();
+  reload();
+}
+function drawColMenu() {
+  const hidden = lay().hidden;
+  const reset = el("button", { type: "button", textContent: "처음 상태로(순서·너비·숨김)" });
+  reset.onclick = () => { delete layout[state.tab]; saveLayout(); reload(); drawColMenu(); };
+  $("colMenu").replaceChildren(
+    el("p", { textContent: "열 제목을 끌면 위치 이동, 제목 오른쪽 경계를 끌면 너비 조정, 제목을 오른쪽 클릭하면 숨깁니다." }),
+    ...allColumns().map(c => {
+      const box = el("input", { type: "checkbox", checked: !hidden.includes(colId(c)) });
+      box.onchange = () => { hideColumn(colId(c), !box.checked); drawColMenu(); };
+      return el("label", {}, box, { cport: "출발지 포트", sport: "목적지 포트" }[c[0]] || c[1]);
+    }), el("div", { className: "foot" }, reset));
+}
+// ---- 엑셀처럼 열 제목에서 바로 거르기
+const NUMERIC = new Set(["cport", "sport", "status", "pkts", "bytes", "c2s", "s2c", "http", "req_len", "resp_len"]);
+const canFilter = col => state.tab !== "hosts" && !["ts", "first"].includes(col[0]);
+const colLabel = c => ({ cport: "출발지 포트", sport: "목적지 포트" }[c[0]] || c[1]);
+const valueText = v => v == null || v === "" ? "(빈 값)" : cellText(v);
+function filterText(f) {
+  const parts = [];
+  if (f.values) parts.push(f.values.length > 3 ? `${f.values.slice(0, 3).map(valueText).join(", ")} 외 ${f.values.length - 3}개` : f.values.map(valueText).join(", ") || "(없음)");
+  if (f.contains) parts.push(`'${f.contains}' 포함`);
+  if (f.min != null) parts.push(`≥ ${f.min}`);
+  if (f.max != null) parts.push(`≤ ${f.max}`);
+  return parts.join(", ");
+}
+function drawFilters() {
+  const filters = state.filters[state.tab] || {}, ids = Object.keys(filters);
+  $("fbar").hidden = !ids.length;
+  if (!ids.length) return;
+  const labels = Object.fromEntries(allColumns().map(c => [colId(c), colLabel(c)]));
+  const chips = ids.map(id => {
+    const x = el("button", { type: "button", textContent: "×", title: "이 필터 지우기" });
+    x.onclick = () => { delete filters[id]; reload(); };
+    return el("span", { className: "chip", style: "cursor:default" }, `${labels[id] || id}: ${filterText(filters[id])}`, x);
+  });
+  const clear = el("button", { type: "button", textContent: "열 필터 모두 지우기" });
+  clear.onclick = () => { state.filters[state.tab] = {}; reload(); };
+  $("fbar").replaceChildren("열 필터", ...chips, clear);
+}
+async function openFilter(col, th) {
+  const id = colId(col), tab = state.tab, cur = state.filters[tab][id] || {}, pop = $("fpop");
+  const r = th.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.left, innerWidth - 322)) + "px";
+  pop.style.top = r.bottom + 2 + "px";
+  pop.hidden = false;
+  const btn = (text, fn, cls) => { const b = el("button", { type: "button", textContent: text, className: cls || "" }); b.onclick = fn; return b; };
+  const sortBy = dir => () => { state.sort[tab] = [col[0], dir]; reload(); };
+  const contains = el("input", { type: "text", placeholder: "포함하는 글자", value: cur.contains || "" });
+  const min = el("input", { type: "number", placeholder: "최소", value: cur.min ?? "", step: "any" });
+  const max = el("input", { type: "number", placeholder: "최대", value: cur.max ?? "", step: "any" });
+  const find = el("input", { type: "text", placeholder: "값 찾기" });
+  const vals = el("div", { className: "vals" }, el("p", { className: "muted", style: "margin:6px 8px", textContent: "값을 불러오는 중…" }));
+  const info = el("div", { className: "muted", style: "margin-bottom:8px" });
+  let entries = [];  // [값(빈 값은 null), 건수, 체크 여부]
+  const draw = () => {
+    const text = find.value.trim().toLowerCase();
+    vals.replaceChildren(...entries.filter(e => !text || valueText(e[0]).toLowerCase().includes(text)).map(e => {
+      const box = el("input", { type: "checkbox", checked: e[2] });
+      box.onchange = () => e[2] = box.checked;
+      return el("label", {}, box, el("span", { className: "v", textContent: valueText(e[0]), title: valueText(e[0]) }), el("span", { className: "n", textContent: num(e[1]) }));
+    }));
+  };
+  const setShown = on => { const text = find.value.trim().toLowerCase(); entries.forEach(e => { if (!text || valueText(e[0]).toLowerCase().includes(text)) e[2] = on; }); draw(); };
+  find.oninput = draw;
+  const apply = () => {
+    const f = {};
+    if (contains.value.trim()) f.contains = contains.value.trim();
+    if (min.value !== "") f.min = Number(min.value);
+    if (max.value !== "") f.max = Number(max.value);
+    if (entries.length && entries.some(e => !e[2])) f.values = entries.filter(e => e[2]).map(e => e[0]);
+    if (Object.keys(f).length) state.filters[tab][id] = f; else delete state.filters[tab][id];
+    reload();
+  };
+  const onEnter = e => { if (e.key === "Enter") apply(); };
+  contains.onkeydown = min.onkeydown = max.onkeydown = onEnter;
+  pop.replaceChildren(
+    el("h4", { textContent: colLabel(col) }),
+    el("div", { className: "line" }, btn("▲ 오름차순", sortBy("asc")), btn("▼ 내림차순", sortBy("desc")),
+      btn("열 숨기기", () => { pop.hidden = true; hideColumn(id, true); })),
+    el("div", { className: "line" }, ...(NUMERIC.has(id) ? [min, "~", max] : [contains])),
+    el("div", { className: "line" }, find, btn("모두 선택", () => setShown(true)), btn("모두 해제", () => setShown(false))),
+    vals, info,
+    ...(fieldOf(col) ? [el("div", { className: "line" }, el("span", { className: "muted", textContent: "검색식 항목" }), el("code", { textContent: fieldOf(col) }),
+      btn("검색식에 넣기", () => { pop.hidden = true; insertField(fieldOf(col) + " == "); }))] : []),
+    el("div", { className: "line", style: "margin:0" }, btn("적용", apply, "primary"), btn("이 열 필터 지우기", () => { delete state.filters[tab][id]; reload(); }),
+      btn("닫기", () => pop.hidden = true)));
+  (NUMERIC.has(id) ? min : contains).focus();
+  try {
+    const p = query();
+    ["sort", "dir", "offset", "limit"].forEach(k => p.delete(k));
+    p.set("tab", tab); p.set("col", id);
+    const d = await api("/api/values?" + p);
+    const merged = new Map();
+    for (const [v, n] of d.values) { const k = v == null || v === "" ? null : v; merged.set(k, (merged.get(k) || 0) + n); }
+    const picked = cur.values ? new Set(cur.values.map(v => v == null || v === "" ? null : v)) : null;
+    entries = [...merged].map(([v, n]) => [v, n, picked ? picked.has(v) : true]);
+    info.textContent = `값 ${num(entries.length)}종류` + (d.more ? " (많아서 건수 많은 순으로 앞쪽만 표시. 나머지는 '포함하는 글자'로 거르세요)" : "") + " · 다른 조건이 적용된 결과 기준";
+    draw();
+  } catch (e) {
+    vals.replaceChildren(el("p", { className: "s4", style: "margin:6px 8px", textContent: e.message }));
+  }
+}
+$("fpop").onclick = e => e.stopPropagation();
+document.addEventListener("click", () => $("fpop").hidden = true);
+
+// ---- 검색식 칸을 누르면 예제가 나온다. 고르면 칸에 들어가고, 고쳐서 Enter
+const EXAMPLES = [
+  ["ip.src == 203.0.113.66", "출발지 IP"],
+  ["ip.addr == 10.0.0.0/8 && tcp.port == 80", "IP 대역과 포트"],
+  ["ip.src == 192.168.0.0/16 && !(tcp.dstport in {80 443})", "특정 포트가 아닌 것"],
+  ["http.response.code >= 500 || http.response.code == 404", "상태코드"],
+  ["http.request.method == POST && http.request.uri contains \"login\"", "메서드와 URL"],
+  ["http.host == \"api.example.com\" && http.response.code == 200", "서버(Host)"],
+  ["http.request.uri matches \"\\.(php|env|bak)$\"", "URL 정규식"],
+  ["http.content_length > 1mb", "큰 응답"],
+  ["http.file contains \".zip\" || http.content_type contains \"pdf\"", "내려받은 파일"],
+  ["response contains \"password\"", "응답 데이터 안의 글자"],
+  ["request contains \"union select\"", "요청 데이터 안의 글자"],
+  ["resp.code == 0 && resp.data.name contains \"김\"", "응답 JSON의 키 값"],
+  ["resp.token", "응답 JSON에 그 키가 있다"],
+  ["req.username == \"admin\"", "요청 JSON·폼의 키 값"],
+  ["tls && tls.sni contains \"github\"", "HTTPS 접속 도메인"],
+  ["bytes > 10mb && !tls", "큰 연결"],
+  ["dns || udp.port == 53", "프로토콜"],
+];
+const recent = () => { try { return JSON.parse(localStorage.getItem("pcapviewer.recent") || "[]"); } catch (e) { return []; } };
+function saveRecent(q) {
+  if (!q) return;
+  try { localStorage.setItem("pcapviewer.recent", JSON.stringify([q, ...recent().filter(x => x !== q)].slice(0, 8))); } catch (e) { /* 저장 못 해도 동작 */ }
+}
+const QFIELDS = [
+  ["출발지 IP", "ip.src == "], ["목적지 IP", "ip.dst == "], ["출발지 또는 목적지 IP", "ip.addr == "],
+  ["출발지 포트", "srcport == "], ["목적지 포트", "dstport == "], ["포트(어느 쪽이든)", "port == "],
+  ["프로토콜", "proto == "], ["연결 크기", "bytes > "], ["패킷 수", "pkts > "], ["지속 시간(초)", "duration > "], ["접속 도메인", "host contains "],
+  ["HTTP 메서드", "http.request.method == "], ["HTTP Host", "http.host == "], ["URL", "http.request.uri contains "],
+  ["상태코드", "http.response.code == "], ["응답 형식", "http.content_type contains "], ["응답 길이", "http.content_length > "],
+  ["요청 길이", "http.request.len > "], ["내려받은 파일 이름", "http.file contains "],
+  ["요청 데이터 안의 글자", "request contains "], ["응답 데이터 안의 글자", "response contains "],
+];
+function drawSug() {
+  const box = $("fQuery"), text = box.value.trim().toLowerCase(), nodes = [];
+  const word = (box.value.slice(0, box.selectionStart ?? box.value.length).match(/[^\s()!&|=<>]*$/) || [""])[0].toLowerCase();  // 치고 있는 낱말
+  const row = (main, desc, fn, bold) => {
+    const node = el("div", { className: "sg", title: main }, ...(bold ? [el("b", { textContent: bold })] : []), el("code", { textContent: main }), el("span", { textContent: desc }));
+    node.onmousedown = e => { e.preventDefault(); fn(); };
+    return node;
+  };
+  const group = (title, rows) => { if (rows.length) nodes.push(el("div", { className: "grp", textContent: title }), ...rows); };
+  const whole = q => {  // 칸 전체를 바꾼다. 고친 뒤 Enter로 검색
+    box.value = q;
+    box.focus();
+    box.setSelectionRange(q.length, q.length);
+    $("qsug").hidden = true;
+  };
+  const match = q => q.toLowerCase() !== text && (!text || q.toLowerCase().includes(text));
+  group("최근 검색", recent().filter(match).map(q => row(q, "", () => whole(q))));
+  const fields = [...state.cols.map(name => ["본문 키 열", `${name} == `]), ...QFIELDS]
+    .filter(([label, f]) => !word || label.toLowerCase().includes(word) || f.toLowerCase().includes(word));
+  group("항목 (누르면 커서 자리에 들어갑니다. 한글 이름으로 쳐도 찾습니다)", fields.map(([label, f]) => row(f.trim(), "", () => insertField(f), label)));
+  group("예제 (누르면 칸에 들어갑니다. 고쳐서 Enter)", EXAMPLES.filter(([q]) => match(q)).map(([q, desc]) => row(q, desc, () => whole(q))));
+  $("qsug").replaceChildren(...nodes);
+  $("qsug").hidden = !nodes.length;
+}
+$("fQuery").onfocus = $("fQuery").onclick = $("fQuery").oninput = drawSug;
+$("fQuery").onkeyup = e => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) drawSug(); };
+$("fQuery").onblur = () => $("qsug").hidden = true;
+$("fQuery").addEventListener("keydown", e => { if (e.key === "Escape" || e.key === "Enter") $("qsug").hidden = true; });
+
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => $("toast").hidden = true, 2600);
+}
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+// ---------------------------------------------------------------- 색인 진행
+async function poll() {
+  let s;
+  try { s = await api("/api/status"); } catch (e) { $("progText").textContent = "서버에 연결할 수 없습니다: " + e.message; return; }
+  if (s.state === "indexing") {
+    const pct = s.size ? s.read / s.size * 100 : 0;
+    $("progBar").style.width = pct.toFixed(1) + "%";
+    $("progText").textContent = `색인을 만드는 중… ${pct.toFixed(0)}% (${fmtBytes(s.read)} / ${fmtBytes(s.size)}, 패킷 ${num(s.packets)}개)`;
+    return setTimeout(poll, 500);
+  }
+  if (s.state === "error") { $("progText").textContent = "색인을 만들지 못했습니다: " + s.error; return; }
+  const m = s.summary;
+  document.title = m.file + " - pcap 뷰어";
+  $("title").textContent = m.file;
+  const stats = [["크기", fmtBytes(m.size)], ["패킷", num(m.packets)], ["연결", num(m.flows)], ["HTTP 요청", num(m.http)],
+    ["기간", m.first == null ? "-" : `${fmtTime(m.first)} ~ ${fmtTime(m.last)}`]];
+  $("stats").replaceChildren(...stats.flatMap(([k, v]) => [k + " ", el("b", { textContent: v }), "   "]));
+  state.folder = m.export_folder;
+  // 시각은 모두 이 PC의 시간대로 보여준다. 어느 시간대인지 화면에 밝힌다
+  const zoneName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  const off = -new Date((m.first || 0) * 1000).getTimezoneOffset(), tz = `UTC${off < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`;
+  $("stats").append(el("span", { title: "pcap에는 시간대 없는 절대 시각이 들어 있고, 화면과 CSV에는 이 PC의 시간대로 바꿔 보여줍니다" },
+    "표시 시간대 ", el("b", { textContent: `${tz}${zoneName ? " (" + zoneName + ")" : ""}` }), "   "));
+  $("tz").textContent = `${tz} 기준`;
+  for (const tab of ["flows", "http", "files", "hosts"]) for (const c of COLUMNS[tab]) if (["ts", "first", "last"].includes(c[0])) c[1] += ` (${tz})`;
+  if (m.first != null) {
+    $("fFrom").min = $("fTo").min = toLocalInput(m.first);
+    $("fFrom").max = $("fTo").max = toLocalInput(m.last + 1);
+    $("fFrom").title = $("fTo").title = `이 pcap의 기간: ${fmtTime(m.first)} ~ ${fmtTime(m.last)}`;
+  }
+  if (s.job && s.job.state === "running") watchJob();
+  if (m.keylog && !m.tshark) $("stats").append(el("span", { className: "s3", textContent: "tshark 없음: --keylog로 HTTPS를 푸는 기능을 쓸 수 없습니다" }));
+  $("warn").hidden = !(m.warnings || []).length;
+  $("warn").replaceChildren(...(m.warnings || []).map(w => el("div", { textContent: "⚠ " + w })));
+  $("progress").hidden = true;
+  $("app").hidden = false;
+  $("app").style.display = "flex";
+  setTab(m.http ? "http" : "flows");
+}
+
+// ---------------------------------------------------------------- 목록
+function setTab(tab) {
+  state.tab = tab;
+  $("tabFlows").classList.toggle("on", tab === "flows");
+  $("tabHttp").classList.toggle("on", tab === "http");
+  $("tabHosts").classList.toggle("on", tab === "hosts");
+  $("tabFiles").classList.toggle("on", tab === "files");
+  document.querySelectorAll(".hosts-only").forEach(n => n.hidden = tab !== "hosts");
+  closeDetail();
+  document.querySelectorAll(".http-only").forEach(n => n.hidden = tab !== "http");
+  document.querySelectorAll(".files-only").forEach(n => n.hidden = tab !== "files");
+  $("colMenu").hidden = true;
+  $("actions").hidden = tab !== "http" && tab !== "files";
+  reload();
+}
+// 지금 화면의 검색 조건. 서버의 목록·본문 읽기·CSV 저장·파일 추출이 모두 같은 조건을 쓴다
+function filterOpts(tab = state.tab) {
+  const o = {};
+  const q = $("fQuery").value.trim(), kw = $("fKw").value.trim();
+  if (q) o.query = q;
+  if (kw) { o.kw = kw; o.kwside = $("fKwSide").value; }
+  if (tab === "http") { o.cols = state.cols; o.explode = state.explode; }
+  if (tab === "files" && $("fWeb").checked) o.webskip = "1";
+  if (tab === "hosts") o.side = $("fSide").value;
+  const from = fromLocalInput($("fFrom").value), to = fromLocalInput($("fTo").value);
+  if (from != null) o.tfrom = String(from);
+  if (to != null) o.tto = String(to + 0.999999);  // 끝 시각의 그 1초까지 포함
+  const filters = Object.entries(state.filters[tab] || {}).map(([col, f]) => ({ col, ...f }));
+  if (filters.length) o.filters = filters;
+  return o;
+}
+function query() {
+  const [sort, dir] = state.sort[state.tab];
+  const p = new URLSearchParams({ sort, dir, offset: state.offset, limit: 200 });
+  for (const [key, value] of Object.entries(filterOpts())) {
+    if (Array.isArray(value)) { if (value.length) p.set(key, JSON.stringify(value)); }
+    else if (value) p.set(key, value);
+  }
+  return p;
+}
+function drawChips() {
+  const chips = state.cols.map(name => {
+    const x = el("button", { type: "button", textContent: "×", title: "이 열 빼기" });
+    x.onclick = e => { e.stopPropagation(); removeCol(name); };
+    const chip = el("span", { className: "chip", title: "누르면 검색식에 이 키를 넣습니다" }, name, x);
+    chip.onclick = () => insertKey(name);
+    return chip;
+  });
+  if (state.explode) chips.push(el("span", { className: "muted", textContent: `배열 ${state.explode.replace(":", ".") } 을 행으로 풂` }));
+  $("chips").replaceChildren(...chips);
+}
+function removeCol(name) {
+  const i = state.cols.indexOf(name);
+  if (i < 0) return;
+  state.cols.splice(i, 1);
+  delete state.filters.http[name];
+  if (/^c\d+$/.test(state.sort.http[0])) state.sort.http = ["ts", "asc"];
+  if (state.tab === "http") reload(); else drawChips();
+}
+// 상세 화면의 JSON에서 키를 눌러 열로 붙이거나 뺀다
+function toggleCol(name, explode) {
+  if (state.cols.includes(name)) {
+    removeCol(name);
+    toast(`열에서 뺐습니다: ${name}`);
+    return false;
+  }
+  state.cols.push(name);
+  if (explode) state.explode = explode;
+  lay("http").hidden = lay("http").hidden.filter(x => x !== name);
+  if (state.tab === "http") reload();
+  toast(`열로 추가했습니다: ${name}` + (explode ? " (배열은 원소마다 한 행)" : "") + (state.tab === "http" ? "" : " — 'HTTP 요청' 탭에서 보입니다"));
+  return true;
+}
+function addCond(name, value, op = "==") {
+  const box = $("fQuery"), old = box.value.trim();
+  const bare = typeof value !== "string" || (name.startsWith("ip.") && op !== "contains");
+  const text = bare ? String(value) : '"' + value.replace(/"/g, '\\"') + '"';
+  const cond = `${name} ${op} ${text}`;
+  box.value = (old ? old + " && " : "") + cond;
+  const here = !(/^(req|resp)\./.test(name)) || state.tab === "http";  // 본문 키 조건은 HTTP 요청 탭에서 적용된다
+  if (here) reload();
+  toast(`검색식에 넣었습니다: ${cond}` + (here ? "" : " — 'HTTP 요청' 탭에서 적용됩니다"));
+}
+// 열 -> 검색식 항목 이름. 이름을 외우지 않아도 칸이나 열 제목에서 바로 넣을 수 있게 한다
+const FIELD_OF = { cip: "ip.src", cport: "srcport", sip: "ip.dst", sport: "dstport", app: "proto", pkts: "pkts", bytes: "bytes", info: "host",
+  method: "http.request.method", host: "http.host", uri: "http.request.uri", status: "http.response.code", resp_type: "http.content_type",
+  req_len: "http.request.len", resp_len: "http.content_length", fname: "http.file" };
+const fieldOf = col => col[4] || (state.tab === "hosts" ? (col[0] === "ip" ? "ip.addr" : null) : FIELD_OF[col[0]] || null);
+const rawOf = (col, r) => col[4] ? r.c[Number(col[0].slice(1))] : r[col[0]];
+function cellMenu(e, col, r) {
+  const field = fieldOf(col);
+  if (!field) return;
+  e.preventDefault();
+  let value = rawOf(col, r);
+  if (value != null && typeof value === "object") value = JSON.stringify(value);
+  const menu = $("cmenu"), items = [el("div", { className: "head", textContent: `${colLabel(col)} = 검색식 항목 ${field}` })];
+  const add = (text, fn) => { const d = el("div", { textContent: text, title: text }); d.onclick = () => { menu.hidden = true; fn(); }; items.push(d); };
+  const shown = v => typeof v === "string" && !field.startsWith("ip.") ? `"${v.length > 40 ? v.slice(0, 40) + "…" : v}"` : v;
+  if (value == null || value === "") {
+    if (col[4]) add(`이 키가 없는 것만: !${field}`, () => { const b = $("fQuery"), o = b.value.trim(); b.value = (o ? o + " && " : "") + "!" + field; reload(); });
+  } else {
+    add(`이 값만 보기:  ${field} == ${shown(value)}`, () => addCond(field, value, "=="));
+    add(`이 값 빼고 보기:  ${field} != ${shown(value)}`, () => addCond(field, value, "!="));
+    if (typeof value === "number" && !["srcport", "dstport"].includes(field)) {
+      add(`이 값 이상:  ${field} >= ${value}`, () => addCond(field, value, ">="));
+      add(`이 값 이하:  ${field} <= ${value}`, () => addCond(field, value, "<="));
+    }
+    if (typeof value === "string" && !field.startsWith("ip.")) add(`이 글자를 포함:  ${field} contains ${shown(value)}  (넣은 뒤 고쳐 쓰기)`, () => {
+      const b = $("fQuery"), o = b.value.trim();
+      b.value = (o ? o + " && " : "") + `${field} contains "${value.replace(/"/g, '\\"')}"`;
+      b.focus();
+    });
+    add("값 복사", () => navigator.clipboard.writeText(String(value)).then(() => toast("복사했습니다"), () => toast("복사하지 못했습니다")));
+  }
+  add(`항목 이름만 검색식에 넣기:  ${field}`, () => insertField(field + " == "));
+  if (state.tab === "http" || state.tab === "files" || (state.tab === "flows" && r.http))
+    add("이 연결의 HTTP 스트림 따라가기", () => state.tab === "flows" ? openStream(r.id, null) : openStream(r.flow, r.id));
+  menu.replaceChildren(...items);
+  menu.hidden = false;
+  menu.style.left = Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 8)) + "px";
+  menu.style.top = Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 8)) + "px";
+}
+document.addEventListener("click", () => $("cmenu").hidden = true);
+document.addEventListener("keydown", e => { if (e.key === "Escape") $("cmenu").hidden = $("fpop").hidden = true; });
+// 검색식 칸의 커서 자리에 넣는다. 치던 낱말이 있으면 그것을 바꾼다
+function insertField(text) {
+  const box = $("fQuery"), pos = box.selectionStart ?? box.value.length;
+  let before = box.value.slice(0, pos).replace(/[^\s()!&|=<>]*$/, "");
+  const after = box.value.slice(pos);
+  if (before.trim() && !/(&&|\|\||\(|!)\s*$/.test(before)) before = before.trimEnd() + " && ";
+  box.value = before + text + after;
+  box.focus();
+  box.setSelectionRange((before + text).length, (before + text).length);
+  $("qsug").hidden = true;
+}
+function insertKey(name) {
+  const box = $("fQuery"), old = box.value.trim();
+  box.value = (old ? old + " && " : "") + name + " == ";
+  box.focus();
+}
+function reload() {
+  state.offset = 0; state.total = 0; state.token++;
+  const [sort, dir] = state.sort[state.tab];
+  const heads = columns().map(col => {
+    const [key, label, , cls, keyName] = col, id = colId(col);
+    const th = el("th", { textContent: label + (key === sort ? (dir === "asc" ? " ▲" : " ▼") : ""), className: cls || "", draggable: true,
+      title: label + "\n누르면 정렬 · 끌어서 위치 이동 · 오른쪽 경계를 끌어 너비 조정 · 오른쪽 클릭으로 숨기기" });
+    th.onclick = () => { state.sort[state.tab] = [key, key === sort && dir === "asc" ? "desc" : "asc"]; reload(); };
+    th.oncontextmenu = e => { e.preventDefault(); hideColumn(id, true); toast(`'${label}' 열을 숨겼습니다. '열 설정'에서 다시 켤 수 있습니다.`); };
+    th.ondragstart = e => { e.dataTransfer.setData("text/plain", id); e.dataTransfer.effectAllowed = "move"; };
+    th.ondragover = e => { e.preventDefault(); th.classList.add("drop"); };
+    th.ondragleave = () => th.classList.remove("drop");
+    th.ondrop = e => {
+      e.preventDefault();
+      th.classList.remove("drop");
+      const from = e.dataTransfer.getData("text/plain");
+      if (from && from !== id) moveColumn(from, id);
+    };
+    if (canFilter(col)) {
+      const fb = el("span", { className: "fb" + (state.filters[state.tab][id] ? " on" : ""), textContent: "▼", title: "필터: 값 고르기 · 포함하는 글자 · 정렬" });
+      fb.onclick = e => { e.stopPropagation(); openFilter(col, th); };
+      th.append(fb);
+    }
+    if (keyName) {
+      const x = el("span", { className: "x", textContent: "×", title: "이 열 빼기" });
+      x.onclick = e => { e.stopPropagation(); removeCol(keyName); };
+      th.append(x);
+    }
+    const rz = el("span", { className: "rz", title: "끌어서 너비 조정 (두 번 누르면 원래대로)" });
+    rz.onclick = e => e.stopPropagation();
+    rz.ondblclick = e => { e.stopPropagation(); delete lay().width[id]; saveLayout(); applyWidths(); };
+    rz.onmousedown = e => {
+      e.preventDefault(); e.stopPropagation();
+      const startX = e.clientX, startW = th.getBoundingClientRect().width;
+      rz.classList.add("on");
+      const move = ev => { lay().width[id] = Math.max(36, Math.round(startW + ev.clientX - startX)); applyWidths(); };
+      const up = () => { rz.classList.remove("on"); removeEventListener("mousemove", move); removeEventListener("mouseup", up); saveLayout(); };
+      addEventListener("mousemove", move);
+      addEventListener("mouseup", up);
+    };
+    th.append(rz);
+    return th;
+  });
+  if (state.tab === "files") {
+    const all = el("input", { type: "checkbox", title: "화면에 불러온 파일 모두 선택" });
+    all.onclick = e => {
+      e.stopPropagation();
+      $("rows").querySelectorAll("input[type=checkbox]").forEach(box => { box.checked = all.checked; pick(Number(box.value), all.checked); });
+    };
+    heads.unshift(el("th", { className: "pick" }, all));
+  }
+  $("head").replaceChildren(...heads);
+  applyWidths();
+  drawFilters();
+  $("fpop").hidden = true;
+  state.picked.clear();
+  pick();
+  drawChips();
+  $("banner").hidden = true;
+  $("rows").replaceChildren();
+  loadMore();
+}
+async function loadMore() {
+  if (state.loading) return;
+  state.loading = true;
+  const token = state.token, tab = state.tab;
+  $("more").textContent = "불러오는 중…";
+  // 본문 검색은 파일 전체를 훑으므로, 오래 걸리면 진행률을 보여준다
+  const timer = setInterval(async () => {
+    try {
+      const s = await api("/api/status");
+      if (s.search && token === state.token) $("more").textContent =
+        `본문에서 '${s.search.keyword}' 찾는 중… ${(s.search.read / s.search.size * 100).toFixed(0)}% (파일 전체를 한 번 훑습니다)`;
+    } catch (e) { /* 다음에 다시 */ }
+  }, 700);
+  try {
+    const data = await api(`/api/${tab}?${query()}`);
+    if (token !== state.token) return;
+    state.total = data.total;
+    $("qmsg").className = "";
+    $("qmsg").textContent = (data.notes || []).join(" / ");
+    $("qmsg").hidden = !$("qmsg").textContent;
+    const frag = document.createDocumentFragment();
+    if (tab === "http" && !state.offset) showPending(data.pending);
+    if (!state.offset) saveRecent($("fQuery").value.trim());
+    const cols = columns();
+    data.rows.forEach((r, i) => {
+      const tr = el("tr");
+      tr.dataset.key = `${tab}:${r.id}:${state.offset + i}`;
+      if (tr.dataset.key === state.selected) tr.classList.add("sel");
+      if (tab === "files") {
+        const box = el("input", { type: "checkbox", value: r.id, checked: state.picked.has(r.id) });
+        box.onclick = e => { e.stopPropagation(); pick(r.id, box.checked); };
+        const td = el("td", { className: "pick" }, box);
+        td.onclick = e => e.stopPropagation();
+        tr.append(td);
+      }
+      for (const col of cols) {
+        const [key, , get, cls] = col;
+        const text = String(get(r) ?? "");
+        const td = el("td", { textContent: text, title: text.length > 40 ? text : "", className: cls || "" });
+        td.oncontextmenu = e => cellMenu(e, col, r);
+        if (key === "status" && r.status) td.classList.add("s" + String(r.status)[0]);
+        tr.append(td);
+      }
+      tr.onclick = tab === "hosts" ? () => {
+          const old = $("fQuery").value.trim();
+          $("fQuery").value = (old ? `(${old}) && ` : "") + "ip.addr == " + r.ip;
+          setTab("flows");
+        }
+        : () => tr.dataset.key === state.selected ? closeDetail() : openDetail(tab === "flows" ? r.id : r.flow, tab === "flows" ? null : r.id, tr);
+      if (tab === "hosts") tr.title = "누르면 이 IP의 연결 목록을 봅니다";
+      frag.append(tr);
+    });
+    $("rows").append(frag);
+    state.offset += data.rows.length;
+    $("count").textContent = `${num(state.total)}건 중 ${num(state.offset)}건 표시`;
+    $("more").textContent = state.offset < state.total ? "아래로 내리면 더 불러옵니다" : state.total ? "" : "조건에 맞는 항목이 없습니다";
+  } catch (e) {
+    if (token === state.token) {
+      $("more").textContent = "";
+      $("count").textContent = "";
+      $("qmsg").className = "err";
+      $("qmsg").textContent = e.message;
+      $("qmsg").hidden = false;
+    }
+  } finally {
+    clearInterval(timer);
+    state.loading = false;
+    if (token !== state.token) loadMore();
+    else if (state.offset < state.total && $("list").scrollHeight <= $("list").clientHeight) loadMore();
+  }
+}
+$("list").addEventListener("scroll", e => {
+  const box = e.currentTarget;
+  if (state.offset < state.total && box.scrollTop + box.clientHeight > box.scrollHeight - 300) loadMore();
+});
+$("tabFlows").onclick = () => setTab("flows");
+$("tabHttp").onclick = () => setTab("http");
+$("tabHosts").onclick = () => setTab("hosts");
+$("tabFiles").onclick = () => setTab("files");
+$("fWeb").onchange = () => reload();
+$("colBtn").onclick = e => { e.stopPropagation(); $("colMenu").hidden = !$("colMenu").hidden; if (!$("colMenu").hidden) drawColMenu(); };
+$("colMenu").onclick = e => e.stopPropagation();
+document.addEventListener("click", () => $("colMenu").hidden = true);
+$("fSide").onchange = () => reload();
+$("apply").onclick = reload;
+$("reset").onclick = () => { document.querySelectorAll("#toolbar input").forEach(i => i.value = ""); if (state.filters[state.tab]) state.filters[state.tab] = {}; $("fKwSide").value = "any"; reload(); };
+$("fKwSide").onchange = () => { if ($("fKw").value.trim()) reload(); };
+$("helpBtn").onclick = () => { $("help").hidden = !$("help").hidden; $("helpBtn").setAttribute("aria-expanded", String(!$("help").hidden)); };
+$("examples").addEventListener("click", e => {
+  const li = e.target.closest("li");
+  if (!li) return;
+  $("fQuery").value = li.textContent.trim();
+  reload();
+});
+$("toolbar").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.tagName === "INPUT") reload(); });
+
+// ---------------------------------------------------------------- 상세 보기
+function closeDetail() {
+  $("detail").hidden = true;
+  state.selected = null;
+  document.querySelectorAll("tr.sel").forEach(n => n.classList.remove("sel"));
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("exportDlg").open && !$("keysDlg").open && !$("streamDlg").open) closeDetail(); });
+
+function prettyBody(view) {
+  if (view.text == null) return view.hex ? "(바이너리, 앞부분 16진수)\n" + view.hex : "";
+  if (!view.truncated) {
+    const t = view.text.trim();
+    if (t.startsWith("{") || t.startsWith("[")) {
+      try { return JSON.stringify(JSON.parse(t), null, 2); } catch (e) { /* JSON이 아니면 그대로 */ }
+    }
+  }
+  return view.text + (view.truncated ? "\n… (뒷부분 생략. 전체는 '본문 저장'으로 받으세요)" : "");
+}
+// JSON 본문을 키·값을 누를 수 있게 그린다. 키 = 목록의 열로 추가, 값 = 검색 조건으로 추가
+function jsonTree(root, side) {
+  const pre = el("pre", { className: "body json" });
+  const out = (...nodes) => pre.append(...nodes);
+  const ind = d => "  ".repeat(d);
+  const quiet = () => !String(getSelection());  // 글자를 긁어 복사하는 중에는 반응하지 않는다
+  const walk = (v, name, d, ctx) => {
+    if (Array.isArray(v)) {
+      if (!v.length) return out("[]");
+      // 객체가 든 배열은 원소마다 한 행으로 푼다(하나만 가능). 그 밖의 배열은 순번으로 가리킨다
+      const mine = `${side}:${name.slice(side.length + 1)}`;
+      const explode = v.some(x => x && typeof x === "object" && !Array.isArray(x)) && !ctx.explode
+        && (!state.explode || !state.cols.length || state.explode === mine);
+      out("[\n");
+      v.forEach((x, i) => {
+        out(ind(d + 1));
+        walk(x, explode ? name : `${name}.${i}`, d + 1, explode ? { explode: mine } : ctx);
+        out(i < v.length - 1 ? ",\n" : "\n");
+      });
+      out(ind(d) + "]");
+    } else if (v && typeof v === "object") {
+      const keys = Object.keys(v);
+      if (!keys.length) return out("{}");
+      out("{\n");
+      keys.forEach((k, i) => {
+        const child = `${name}.${k}`;
+        const key = el("span", { className: "jk" + (state.cols.includes(child) ? " on" : ""), textContent: JSON.stringify(k), title: child });
+        key.onclick = () => {
+          if (!quiet()) return;
+          const on = toggleCol(child, ctx.explode);
+          pre.querySelectorAll(".jk").forEach(n => { if (n.title === child) n.classList.toggle("on", on); });
+        };
+        out(ind(d + 1), key, ": ");
+        walk(v[k], child, d + 1, ctx);
+        out(i < keys.length - 1 ? ",\n" : "\n");
+      });
+      out(ind(d) + "}");
+    } else {
+      const val = el("span", { className: "jv", textContent: JSON.stringify(v), title: name.includes(".") ? `누르면 검색 조건에 추가: ${name} == 이 값` : "" });
+      if (name.includes(".") && v !== null) val.onclick = () => { if (quiet()) addCond(name, v); };
+      out(val);
+    }
+  };
+  walk(root, side, 0, { explode: "" });
+  return pre;
+}
+function sideBox(kind, title, startLine, headers, view, link, big) {
+  const label = el("div", { className: "label" }, title, el("span", { className: "muted", textContent: view.size ? "본문 " + fmtBytes(view.size) : big ? "본문 생략" : "본문 없음" }));
+  if (view.size) label.append(el("a", { href: link, textContent: "본문 저장" }));
+  const box = el("div", { className: "side " + kind }, label, el("pre", { textContent: startLine + "\n" + headers.join("").trimEnd() }));
+  if (!view.size) return box;
+  let json;
+  if (view.text != null && !view.truncated && view.text.length < 300000 && /^\s*[{\[]/.test(view.text)) {
+    try { json = JSON.parse(view.text); } catch (e) { /* JSON이 아니면 글자 그대로 */ }
+  }
+  if (json && typeof json === "object") {
+    box.append(el("div", { className: "hint", textContent: "키를 누르면 목록의 열로 추가(다시 누르면 빼기) · 값을 누르면 검색 조건으로 추가" }), jsonTree(json, kind));
+  } else {
+    box.append(el("pre", { className: "body", textContent: prettyBody(view) }));
+  }
+  return box;
+}
+async function openDetail(flowId, focusId, tr) {
+  document.querySelectorAll("tr.sel").forEach(n => n.classList.remove("sel"));
+  tr.classList.add("sel");
+  state.selected = tr.dataset.key;
+  const box = $("detail");
+  box.hidden = false;
+  const top = (title, ...more) => {
+    const close = el("button", { type: "button", className: "close", textContent: "닫기 ✕", title: "닫기 (Esc, 또는 같은 줄을 다시 누르기)" });
+    close.onclick = closeDetail;
+    return el("div", { className: "top" }, el("h2", { textContent: title }), ...more, close);
+  };
+  box.replaceChildren(top("불러오는 중…"));
+  box.scrollTop = 0;
+  let d;
+  try { d = await api("/api/flow?id=" + flowId); }
+  catch (e) { box.replaceChildren(top("열지 못했습니다"), el("p", { className: "s4", textContent: e.message })); return; }
+  if (state.selected !== tr.dataset.key) return;
+  const f = d.flow;
+  const save = el("a", { href: "/api/flow.pcap?id=" + f.id }, el("button", { type: "button", textContent: "이 연결만 pcap으로 저장" }));
+  const facts = [["프로토콜", f.app], ["시작", fmtTime(f.first)], ["끝", fmtTime(f.last)],
+    ["패킷 / 크기", `${num(f.pkts)}개 / ${fmtBytes(f.bytes)}`],
+    ["본문", `보냄 ${fmtBytes(f.c2s)}, 받음 ${fmtBytes(f.s2c)}`], ["Host / 도메인", f.info || "-"]];
+  const follow = el("button", { type: "button", textContent: "스트림 따라가기", title: "이 연결의 요청·응답을 주고받은 순서대로 한 화면에 이어서 봅니다" });
+  follow.onclick = () => openStream(f.id, focusId);
+  box.replaceChildren(top(`${f.cip}:${f.cport} → ${f.sip}:${f.sport}`, ...(d.http.length ? [follow] : []), save),
+    el("dl", { className: "facts" }, ...facts.flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })])));
+  if (d.note) box.append(el("div", { className: "note", textContent: d.note }));
+
+  if (d.http.length) {
+    box.append(el("h3", { textContent: `HTTP 요청·응답 ${d.http.length}건` }));
+    let focus = null;
+    for (const t of d.http) {
+      const status = t.status ? `${t.status} ${t.reason}` : "응답 없음";
+      const sum = el("summary", {}, `${t.time ? fmtTime(t.time, false) + "  " : ""}${t.method || "(요청 없음)"} ${t.uri}  → `,
+        el("span", { className: t.status ? "s" + t.status[0] : "muted", textContent: status }));
+      const body = el("div", { className: "tx-body" });
+      if (t.method) body.append(sideBox("req", "요청", `${t.method} ${t.uri} ${t.version}`, t.req_headers, t.req_body,
+        `/api/body?id=${f.id}&n=${t.n}&side=req`, d.big));
+      if (t.status) body.append(sideBox("resp", "응답", `${t.resp_version} ${t.status} ${t.reason}`, t.resp_headers, t.resp_body,
+        `/api/body?id=${f.id}&n=${t.n}&side=resp`, d.big));
+      const mine = focusId != null && t.hid === focusId;
+      const tx = el("details", { className: "tx" + (mine ? " focus" : ""), open: d.http.length === 1 || mine }, sum, body);
+      if (mine) focus = tx;
+      box.append(tx);
+    }
+    if (focus) focus.scrollIntoView({ block: "nearest" });
+  }
+  const p = d.preview;
+  if (p.segments.length) {
+    const stream = el("div", { className: "stream" });
+    for (const s of p.segments) {
+      stream.append(el("div", { className: "seg " + s.side },
+        el("div", { className: "who", textContent: `${s.side === "c" ? "출발지 → 목적지" : "목적지 → 출발지"}  ${fmtTime(s.ts, false)}  ${fmtBytes(s.len)}` }),
+        el("pre", { textContent: s.text })));
+    }
+    const wrap = el("details", { open: !d.http.length }, el("summary", { className: "muted", textContent:
+      "원시 데이터 (주고받은 순서대로)" + (p.truncated ? " - 앞부분만 표시" : "") }), stream);
+    box.append(el("h3", {}), wrap);
+  } else if (!d.http.length) {
+    box.append(el("p", { className: "muted", textContent: "주고받은 본문 데이터가 없습니다." }));
+  }
+}
+
+// ---------------------------------------------------------------- HTTP 스트림 따라가기
+const stream = { flow: null, focus: null, data: null };
+$("sMax").value = localStorage.getItem("pcapviewer.streamMax") || "65536";
+async function openStream(flowId, focusId) {
+  Object.assign(stream, { flow: flowId, focus: focusId, data: null });
+  if (!$("streamDlg").open) $("streamDlg").showModal();
+  $("sTitle").textContent = "불러오는 중…";
+  $("sNote").hidden = true;
+  $("sBody").replaceChildren();
+  try { stream.data = await api(`/api/stream?id=${flowId}&max=${$("sMax").value}`); }
+  catch (e) { $("sTitle").textContent = "열지 못했습니다: " + e.message; return; }
+  drawStream(true);
+}
+function streamBody(b) {
+  if (!b || !b.size) return "";
+  if (b.text == null) return `[본문 생략: ${b.why}, ${b.type || "종류 모름"}, ${fmtBytes(b.size)}]`;
+  if ($("sPretty").checked) {
+    const t = b.text.trim();
+    if (t[0] === "{" || t[0] === "[") { try { return JSON.stringify(JSON.parse(t), null, 2); } catch (e) { /* JSON이 아니면 그대로 */ } }
+  }
+  return b.text;
+}
+// 화면과 복사·저장이 같은 내용을 쓰도록 한 곳에서 만든다
+function streamParts() {
+  const side = $("sSide").value, clean = s => s.replace(/\r\n/g, "\n").trimEnd();
+  return stream.data.items.map(t => ({
+    t, who: `#${t.n}  ${t.time ? fmtTime(t.time, false) : ""}  ${t.method} ${t.uri}  →  ${t.status || "응답 없음"}`,
+    req: side === "resp" ? null : [clean(t.req), streamBody(t.req_body)],
+    resp: side === "req" || !t.resp ? null : [clean(t.resp), streamBody(t.resp_body)],
+  }));
+}
+function drawStream(scroll) {
+  const d = stream.data, f = d.flow;
+  $("sTitle").textContent = `${f.cip}:${f.cport} → ${f.sip}:${f.sport}   HTTP ${num(d.items.length)}건`;
+  $("sNote").textContent = d.note;
+  $("sNote").hidden = !d.note;
+  const frag = document.createDocumentFragment();
+  let focus = null;
+  for (const p of streamParts()) {
+    const mine = stream.focus != null && p.t.hid === stream.focus;
+    const box = el("div", { className: "stx" + (mine ? " focus" : "") }, el("div", { className: "who", textContent: p.who }));
+    for (const kind of ["req", "resp"]) {
+      if (!p[kind]) continue;
+      const [head, body] = p[kind];
+      const pre = el("pre", { className: kind }, head);
+      if (body) pre.append("\n\n", body.startsWith("[본문 생략") ? el("span", { className: "skip", textContent: body }) : body);
+      box.append(pre);
+    }
+    if (mine) focus = box;
+    frag.append(box);
+  }
+  if (!d.items.length) frag.append(el("p", { className: "muted", textContent: "이 연결에서 해석한 HTTP 요청이 없습니다." }));
+  $("sBody").replaceChildren(frag);
+  if (scroll) { $("sBody").scrollTop = 0; if (focus) focus.scrollIntoView({ block: "start" }); }
+}
+function streamText() {
+  return streamParts().map(p => [p.who, ...["req", "resp"].filter(k => p[k]).map(k => p[k].filter(Boolean).join("\n\n"))].join("\n")).join("\n\n" + "-".repeat(60) + "\n\n") + "\n";
+}
+$("sMax").onchange = () => { localStorage.setItem("pcapviewer.streamMax", $("sMax").value); if (stream.flow != null) openStream(stream.flow, stream.focus); };
+$("sSide").onchange = $("sPretty").onchange = () => { if (stream.data) drawStream(false); };
+$("sClose").onclick = () => $("streamDlg").close();
+$("sCopy").onclick = () => { if (stream.data) navigator.clipboard.writeText(streamText()).then(
+  () => $("sCopy").textContent = "복사했습니다", () => $("sCopy").textContent = "복사하지 못했습니다").then(() => setTimeout(() => $("sCopy").textContent = "모두 복사", 1500)); };
+$("sSave").onclick = () => {
+  if (!stream.data) return;
+  const f = stream.data.flow, url = URL.createObjectURL(new Blob([streamText()], { type: "text/plain;charset=utf-8" }));
+  el("a", { href: url, download: `stream_${f.cip}_${f.cport}_${f.sip}_${f.sport}.txt` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+};
+$("sOnly").onclick = () => {
+  if (!stream.data) return;
+  const f = stream.data.flow;
+  $("fQuery").value = `ip.src == ${f.cip} && srcport == ${f.cport} && ip.dst == ${f.sip} && dstport == ${f.sport}`;
+  $("streamDlg").close();
+  if (state.tab === "http") reload(); else setTab("http");
+};
+
+// ---------------------------------------------------------------- 작업(본문 읽기, CSV 저장, 파일 추출)
+function showPending(pending) {
+  $("banner").hidden = !pending;
+  if (!pending) return;
+  $("bannerText").textContent = `본문을 아직 읽지 않은 요청이 ${num(pending)}건 있습니다. 읽어야 본문 키의 값과 조건이 적용됩니다.`
+    + (pending > AUTO_READ ? " 검색식으로 범위를 먼저 좁히면 빨리 끝납니다." : "");
+  const sig = JSON.stringify(filterOpts("http"));
+  if (pending <= AUTO_READ && state.autoRead !== sig && !state.watching) {  // 적으면 묻지 않고 읽는다(같은 조건으로는 한 번만)
+    state.autoRead = sig;
+    readBodies();
+  }
+}
+async function startJob(path, opts) {
+  try {
+    await post(path, opts);
+    watchJob();
+  } catch (e) {
+    $("job").hidden = false;
+    $("job").className = "err";
+    $("job").replaceChildren(e.message);
+  }
+}
+const readBodies = () => startJob("/api/analyze", filterOpts("http"));
+$("bannerBtn").onclick = readBodies;
+async function watchJob() {
+  if (state.watching) return;
+  state.watching = true;
+  const box = $("job");
+  try {
+    for (;;) {
+      const j = (await api("/api/status")).job;
+      if (!j) break;
+      box.hidden = false;
+      box.className = j.state === "error" ? "err" : "";
+      if (j.state === "running") {
+        if (!box.querySelector(".bar")) {  // 진행 표시는 한 번만 만들고 글자와 막대만 고친다(중지 버튼이 눌리는 중에 바뀌지 않게)
+          const stop = el("button", { type: "button", textContent: "중지" });
+          stop.onclick = () => { stop.disabled = true; stop.textContent = "중지하는 중…"; post("/api/cancel", {}).catch(() => {}); };
+          box.replaceChildren(el("span", { className: "jtext" }), el("div", { className: "bar" }, el("i")), stop);
+        }
+        box.querySelector(".jtext").textContent = j.text;
+        box.querySelector(".bar i").style.width = (j.total ? j.done / j.total * 100 : 0).toFixed(1) + "%";
+        await new Promise(r => setTimeout(r, 500));
+        continue;
+      }
+      const close = el("button", { type: "button", textContent: "닫기" });
+      close.onclick = () => box.hidden = true;
+      if (j.state === "error") { box.replaceChildren("작업을 끝내지 못했습니다: " + j.error, close); break; }
+      if (j.state === "cancelled") {
+        box.replaceChildren(j.text, close);
+        if (j.kind !== "extract" && state.tab === "http") reload();
+        break;
+      }
+      const r = j.result || {};
+      const parts = [el("span", { textContent: r.text || "끝났습니다." })];
+      if (r.folder) {
+        const open = el("button", { type: "button", textContent: "폴더 열기" });
+        open.onclick = () => post("/api/open", { path: r.folder }).catch(e => alert(e.message));
+        parts.push(el("code", { textContent: r.folder }), open);
+      }
+      parts.push(close);
+      if (r.files) parts.push(el("ul", {}, ...r.files.map(f => el("li", { textContent: `${f.name}   ${num(f.rows)}행   ${fmtBytes(f.size)}` }))));
+      box.replaceChildren(...parts);
+      if (j.kind === "analyze") {
+        if ($("keysDlg").open) loadKeys();
+        if (state.tab === "http") reload();
+      }
+      break;
+    }
+  } catch (e) {
+    box.hidden = false;
+    box.className = "err";
+    box.replaceChildren("작업 상태를 확인하지 못했습니다: " + e.message);
+  } finally {
+    state.watching = false;
+  }
+}
+
+// ---------------------------------------------------------------- 본문 키 → 열
+const kd = { keys: [], picked: new Set(), explode: "" };
+function openKeys() {
+  kd.picked = new Set(state.cols);
+  kd.explode = state.explode;
+  $("kFind").value = $("kManual").value = "";
+  $("keysDlg").showModal();
+  loadKeys();
+  loadPresets();
+}
+function drawKeys() {
+  const find = $("kFind").value.trim().toLowerCase();
+  const known = new Set(kd.keys.map(k => k.key));
+  const extra = [...kd.picked].filter(k => !known.has(k)).map(key => ({ key, count: "", sample: "" }));
+  const list = extra.concat(kd.keys).filter(k => !find || k.key.toLowerCase().includes(find) || String(k.sample).toLowerCase().includes(find));
+  $("keys").replaceChildren(...list.map(k => {
+    const box = el("input", { type: "checkbox", checked: kd.picked.has(k.key) });
+    box.onchange = () => box.checked ? kd.picked.add(k.key) : kd.picked.delete(k.key);
+    return el("label", {}, box, el("span", { className: "k", textContent: k.key }),
+      el("span", { className: "v", textContent: k.sample, title: k.sample }),
+      el("span", { className: "n", textContent: k.count === "" ? "" : num(k.count) + "건" }));
+  }));
+  if (!list.length) $("keys").replaceChildren(el("p", { className: "muted", style: "padding:8px 12px; margin:0", textContent: "보여줄 키가 없습니다." }));
+}
+async function loadKeys() {
+  $("kInfo").textContent = "본문을 살펴보는 중…";
+  try {
+    const p = new URLSearchParams();
+    for (const [key, value] of Object.entries(filterOpts("http")))
+      if (key !== "cols" && key !== "explode" && value) p.set(key, Array.isArray(value) ? JSON.stringify(value) : value);
+    if (kd.explode) p.set("explode", kd.explode);
+    const d = await api("/api/keys?" + p);
+    kd.keys = d.keys;
+    const options = [["", "(풀지 않음)"]];
+    for (const side of ["resp", "req"]) for (const path of d.arrays[side])
+      options.push([`${side}:${path}`, `${side === "resp" ? "응답" : "요청"}: ${path || "(맨 바깥 배열)"}`]);
+    if (kd.explode && !options.some(o => o[0] === kd.explode)) options.push([kd.explode, kd.explode]);
+    $("kExplode").replaceChildren(...options.map(([value, textContent]) => el("option", { value, textContent })));
+    $("kExplode").value = kd.explode;
+    $("kRead").hidden = !d.pending;
+    $("kInfo").textContent = d.pending
+      ? `지금 검색 조건에서 본문을 아직 읽지 않은 요청이 ${num(d.pending)}건 있습니다. 읽어야 키가 보입니다.` + (d.sampled ? ` (읽어 둔 것 중 ${num(d.sampled)}건의 키를 표시)` : "")
+      : d.sampled ? `지금 검색 조건의 요청 중 JSON 본문 ${num(d.sampled)}건을 살펴 찾은 키입니다(최대 3,000건).`
+      : "지금 검색 조건의 요청에는 JSON(또는 폼) 본문이 없습니다.";
+    drawKeys();
+  } catch (e) {
+    $("kInfo").textContent = "불러오지 못했습니다: " + e.message;
+  }
+}
+async function loadPresets(selected) {
+  try {
+    kd.presets = await api("/api/presets");
+    const names = Object.keys(kd.presets);
+    $("kPreset").replaceChildren(...(names.length ? names : [""]).map(n => el("option", { value: n, textContent: n || "(없음)" })));
+    if (selected) $("kPreset").value = selected;
+  } catch (e) { /* 설정 목록이 없어도 쓸 수 있다 */ }
+}
+$("keysBtn").onclick = openKeys;
+$("kFind").oninput = drawKeys;
+$("kExplode").onchange = () => { kd.explode = $("kExplode").value; loadKeys(); };
+$("kRead").onclick = readBodies;
+$("kAdd").onclick = () => {
+  const name = $("kManual").value.trim();
+  if (!/^(req|resp)\../.test(name)) { $("kMsg").textContent = "키는 resp. 또는 req. 로 시작해야 합니다. 예: resp.data.user.name"; return; }
+  kd.picked.add(name);
+  $("kManual").value = "";
+  drawKeys();
+};
+$("kApply").onclick = () => {
+  const order = kd.keys.map(k => k.key);
+  state.cols = [...state.cols.filter(k => kd.picked.has(k)), ...[...kd.picked].filter(k => !state.cols.includes(k))
+    .sort((a, b) => (order.indexOf(a) + 1 || 1e9) - (order.indexOf(b) + 1 || 1e9))];
+  state.explode = kd.explode;
+  if (/^c\d+$/.test(state.sort.http[0])) state.sort.http = ["ts", "asc"];
+  $("keysDlg").close();
+  if (state.tab === "http") reload(); else setTab("http");
+};
+$("kLoad").onclick = () => {
+  const preset = (kd.presets || {})[$("kPreset").value];
+  if (!preset) return;
+  kd.picked = new Set(preset.cols);
+  kd.explode = preset.explode || "";
+  if (preset.query && !$("fQuery").value.trim()) $("fQuery").value = preset.query;
+  $("kMsg").textContent = "설정을 불러왔습니다. '적용'을 누르세요.";
+  loadKeys();
+};
+$("kSave").onclick = async () => {
+  try {
+    const name = $("kName").value.trim();
+    await post("/api/presets", { name, cols: [...kd.picked], explode: kd.explode, query: $("fQuery").value.trim() });
+    $("kMsg").textContent = `'${name}' 설정을 저장했습니다. 다른 pcap에서도 불러올 수 있습니다.`;
+    loadPresets(name);
+  } catch (e) { $("kMsg").textContent = e.message; }
+};
+
+// ---------------------------------------------------------------- CSV 저장
+$("exportBtn").onclick = () => {
+  $("xInfo").textContent = `지금 검색 조건에 맞는 HTTP 요청 ${num(state.total)}건을 저장합니다. `
+    + `열: 시각, 출발지·목적지 IP와 포트, 메서드, Host, URL, 상태, 응답 형식·길이`
+    + (state.cols.length ? ` + 본문 키 ${state.cols.length}개(${state.cols.join(", ")})` : " (본문 키 열 없음)")
+    + (state.explode ? `. 배열 ${state.explode.replace(":", ".")} 은 원소마다 한 행으로 풉니다.` : ".");
+  if (!$("xFolder").value) $("xFolder").value = state.folder;
+  $("xMsg").textContent = "";
+  $("exportDlg").showModal();
+};
+$("xStart").onclick = () => {
+  const opts = filterOpts("http");
+  opts.folder = $("xFolder").value.trim();
+  opts.prefix = $("xPrefix").value.trim();
+  const split = document.querySelector("input[name=xSplit]:checked").value;
+  if (split === "rows") opts.split_rows = Math.floor(Number($("xRows").value));
+  if (split === "mb") opts.split_mb = Number($("xMb").value);
+  if ((split === "rows" && !(opts.split_rows >= 1)) || (split === "mb" && !(opts.split_mb > 0))) { $("xMsg").textContent = "나눌 기준 숫자를 확인하세요."; return; }
+  $("exportDlg").close();
+  startJob("/api/export", opts);
+};
+
+// ---------------------------------------------------------------- 파일 추출
+function pick(id, on) {
+  if (id != null) on ? state.picked.add(id) : state.picked.delete(id);
+  $("pickBtn").disabled = !state.picked.size;
+  $("pickBtn").textContent = state.picked.size ? `선택한 파일 ${num(state.picked.size)}개 추출` : "선택한 파일 추출";
+}
+$("pickBtn").onclick = () => startJob("/api/extract", { ids: [...state.picked] });
+$("allBtn").onclick = () => {
+  if (!state.total) return;
+  if (confirm(`조건에 맞는 파일 ${num(state.total)}개를 모두 추출합니다.\n저장 위치: ${state.folder}\n계속할까요?`))
+    startJob("/api/extract", filterOpts("files"));
+};
+
+poll();
+</script>
+</body>
+</html>
