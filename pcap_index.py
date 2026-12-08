@@ -592,10 +592,21 @@ def _build_native(pcap, db_path, progress, bodies=False, info=None, note=_say):
 
 def _build_python(pcap, db_path, progress=None):
     """build_index의 파이썬 구현. 러스트 색인기는 이 함수와 한 건도 다르지 않은 색인을 만들어야 한다."""
-    size = os.path.getsize(pcap)
     part = str(db_path) + ".part"
     open(part, "wb").close()
     con = sqlite3.connect(part)
+    try:
+        _fill_python(pcap, con, progress)
+    except BaseException:  # 진행 표시 쪽에서 멈추라고 했거나(다른 pcap을 엶) Ctrl+C: 만들던 파일을 지운다
+        con.close()
+        _discard(Path(part))
+        raise
+    con.close()
+    os.replace(part, db_path)
+
+
+def _fill_python(pcap, con, progress=None):
+    size = os.path.getsize(pcap)
     con.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + SCHEMA)
     flows, http_rows, chunk_rows, flow_rows = {}, [], [], []
     count = other = made = 0
@@ -738,8 +749,6 @@ def _build_python(pcap, db_path, progress=None):
                 first=first_ts, last=last_ts)
     con.executemany("INSERT INTO meta VALUES(?,?)", ((k, repr(v)) for k, v in meta.items()))
     con.commit()
-    con.close()
-    os.replace(part, db_path)
 
 
 def connect_ro(db_path):

@@ -22,12 +22,15 @@ import array
 import bisect
 import csv
 import functools
+import importlib.util
 import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import time
@@ -46,6 +49,8 @@ import pcap_query as pq
 
 HERE = Path(__file__).resolve().parent
 PROFILES = Path.home() / ".pcap-viewer" / "profiles.json"
+RECENT_MAX = 10          # 빈 화면에 보여줄 최근에 연 pcap 수
+DEFAULT_PORT = 8765      # 쓰고 있으면 다음 번호를 차례로 시도한다(뷰어를 여러 개 띄울 수 있게)
 DETAIL_MAX = 300 << 20   # 상세 보기에서 한 연결을 해석할 최대 크기
 BIG_FLOW = 20 << 20      # 이보다 큰 연결: 상세 보기는 헤더만, 본문 키 분석은 제외, 파일 추출은 디스크를 거쳐서
 BIG_HEAD_PACKETS = 3000  # 큰 연결의 상세 보기에서 읽을 앞쪽 패킷 수
@@ -221,9 +226,86 @@ def csv_cell(value):
 
 def load_profiles():
     try:
-        return json.loads(PROFILES.read_text(encoding="utf-8"))
+        profiles = json.loads(PROFILES.read_text(encoding="utf-8"))
+        return profiles if isinstance(profiles, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def save_profiles(profiles):
+    PROFILES.parent.mkdir(parents=True, exist_ok=True)
+    PROFILES.write_text(json.dumps(profiles, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def remember_recent(pcap):
+    """연 pcap을 최근 목록 맨 앞에 둔다. 빈 화면에서 다시 고를 수 있게 한다."""
+    try:
+        profiles = load_profiles()
+        recent = [p for p in profiles.get("recent", []) if p != str(pcap)]
+        profiles["recent"] = [str(pcap)] + recent[:RECENT_MAX - 1]
+        save_profiles(profiles)
+    except OSError:  # 기억하지 못해도 여는 데는 지장이 없다
+        pass
+
+
+def recent_files():
+    return [p for p in load_profiles().get("recent", []) if isinstance(p, str) and os.path.isfile(p)]
+
+
+def check_pcap(text):
+    """열 pcap 경로를 확인해 돌려준다. 탐색기의 '경로로 복사'가 붙이는 따옴표는 뗀다."""
+    text = str(text or "").strip().strip('"').strip("'").strip()
+    if not text:
+        raise ValueError("파일 경로를 넣으세요.")
+    path = Path(os.path.expandvars(text)).expanduser()
+    if not path.is_file():
+        raise ValueError(f"파일이 없습니다: {path}")
+    path = path.resolve()
+    try:
+        with path.open("rb") as f:
+            pi.read_header(f)  # pcap·pcapng가 아니면 여기서 알린다
+    except OSError as e:
+        raise ValueError(f"파일을 열 수 없습니다: {e.strerror or e}")
+    return path
+
+
+# 파일 열기 창. tkinter는 한 스레드에서만 써야 해서, 서버 안이 아니라 따로 띄운 파이썬이 창을 그린다.
+PICK_SCRIPT = """
+import json, sys, tkinter
+from tkinter import filedialog
+root = tkinter.Tk()
+root.withdraw()
+root.attributes("-topmost", True)  # 브라우저 창 뒤에 숨지 않게
+path = filedialog.askopenfilename(parent=root, title="pcap 열기", initialdir=sys.argv[1] or None,
+                                  filetypes=[("캡처 파일", "*.pcap *.pcapng *.cap"), ("모든 파일", "*.*")])
+print(json.dumps(path if isinstance(path, str) else ""))
+"""
+PICK_LOCK = threading.Lock()
+
+
+@functools.lru_cache(maxsize=None)
+def picker_available():
+    """이 파이썬에 tkinter가 있는지. python.org 설치판에는 있고, 임베디드(포터블) 판에는 없다."""
+    return bool(importlib.util.find_spec("tkinter") and importlib.util.find_spec("_tkinter"))
+
+
+def pick_file(initial):
+    """파일 열기 창을 띄워 고른 경로를 돌려준다. 취소하면 ""."""
+    if not picker_available():
+        raise ValueError("이 파이썬에는 파일 열기 창(tkinter)이 없습니다. 경로를 칸에 붙여 넣어 여세요.")
+    if not PICK_LOCK.acquire(blocking=False):
+        raise ValueError("파일 열기 창이 이미 떠 있습니다. 작업 표시줄에서 찾아 보세요.")
+    try:
+        done = subprocess.run([sys.executable, "-c", PICK_SCRIPT, initial or ""], capture_output=True,
+                              encoding="utf-8", errors="replace",
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    finally:
+        PICK_LOCK.release()
+    lines = done.stdout.strip().splitlines()
+    if done.returncode or not lines:
+        reason = (done.stderr.strip().splitlines() or ["알 수 없는 이유"])[-1]
+        raise ValueError(f"파일 열기 창을 띄우지 못했습니다: {reason}")
+    return json.loads(lines[-1])
 
 
 def tz_label(ts):
@@ -318,13 +400,25 @@ class Viewer:
         self.totals = {}               # 조건 → 건수. 같은 조건으로 다음 쪽을 볼 때 다시 세지 않는다
         self.workers = max(1, min(6, (os.cpu_count() or 2) // 2))
         self.eager_bodies = True       # 색인할 때 본문도 같이 읽는다(러스트 색인기만)
+        self.closed = False            # 화면에서 다른 pcap을 열어 이 뷰어는 더 쓰지 않는다
         self.tmp = Path(tempfile.mkdtemp(prefix="pcapviewer_"))
+
+    def close(self):
+        """다른 pcap을 열 때 부른다. 색인 중이면 멈추고(만들던 색인은 지운다), 진행 중인 작업도 멈춘다."""
+        self.closed = True
+        self.cancel_job()
+
+    def check_open(self, *args):
+        """색인·본문 읽기의 진행 알림 자리에 넣는다. 뷰어가 닫혔으면 멈추게 한다."""
+        if self.closed:
+            raise JobCancelled()
 
     def index(self, force):
         try:
             built = {}
             if force or not pi.is_current(self.db, self.pcap):
                 def progress(read, size, packets):
+                    self.check_open()
                     self.status.update(read=read, size=size, packets=packets)
                 began = time.time()
                 engine = pi.build_index(self.pcap, self.db, progress, bodies=self.eager_bodies, info=built)
@@ -336,8 +430,10 @@ class Viewer:
             self.meta = pi.load_meta(self.db)
             self.init_body()
             if built.get("deferred"):  # 러스트 색인기가 파이썬에게 넘긴 드문 연결의 본문을 마저 읽는다
-                self.analyze({}, lambda *args: None)
+                self.analyze({}, self.check_open)
             self.status["state"] = "ready"
+        except JobCancelled:  # 다른 pcap을 열었다
+            self.status["state"] = "closed"
         except Exception as e:  # 화면에 이유를 보여준다
             self.status.update(state="error", error=str(e))
 
@@ -998,8 +1094,7 @@ class Viewer:
             cols, explode = self.key_columns(save)
             presets[name] = {"cols": cols, "explode": f"{explode[0]}:{explode[1]}" if explode else "",
                              "query": str(save.get("query") or "")}
-            PROFILES.parent.mkdir(parents=True, exist_ok=True)
-            PROFILES.write_text(json.dumps(profiles, ensure_ascii=False, indent=1), encoding="utf-8")
+            save_profiles(profiles)
         return presets
 
     # ---- 2단계: 상세
@@ -1234,8 +1329,45 @@ class Viewer:
 
 # ---------------------------------------------------------------- HTTP 서버
 
+class Opener:
+    """pcap을 열어 뷰어를 만든다. 화면에서 다른 pcap을 열면 지금 뷰어를 닫고 새 뷰어로 바꾼다."""
+
+    def __init__(self, tshark, keylog, eager_bodies):
+        self.tshark, self.keylog, self.eager_bodies = tshark, keylog, eager_bodies
+        self.lock = threading.Lock()
+        self.viewers = []  # 지금까지 만든 뷰어(끝낼 때 임시 폴더를 지운다)
+
+    def open(self, pcap, index=None, force=False):
+        with self.lock:
+            old = Handler.viewer
+            if old and old.pcap == pcap and old.status["state"] in ("indexing", "ready") and not force:
+                return old  # 이미 열려 있거나 색인을 만드는 중
+            viewer = Viewer(pcap, index_path(pcap, index), self.tshark, self.keylog)
+            viewer.eager_bodies = self.eager_bodies
+            if old:
+                old.close()
+            self.viewers.append(viewer)
+            Handler.viewer = viewer
+        threading.Thread(target=viewer.index, args=(force,), daemon=True).start()
+        remember_recent(pcap)
+        print(f"pcap: {pcap}\n색인 파일: {viewer.db}", flush=True)
+        return viewer
+
+
+class Server(ThreadingHTTPServer):
+    # 윈도우의 SO_REUSEADDR는 다른 프로그램이 쓰는 포트도 같이 열어 버린다(뷰어 둘이 한 포트를 나눠 써서
+    # 어느 쪽이 답할지 모르게 된다). 윈도우에서는 끄고, 포트를 혼자 쓰겠다고 한다.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class Handler(BaseHTTPRequestHandler):
     viewer = None
+    opener = None
     allowed_hosts = ()
 
     def log_message(self, *args):
@@ -1256,8 +1388,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_bytes(json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", code)
 
     def guard(self):
-        """다른 사이트가 이 서버를 몰래 부르지 못하게 Host를 확인한다."""
-        if self.headers.get("Host") in self.allowed_hosts:
+        """다른 사이트가 이 서버를 몰래 부르지 못하게 Host와 Origin(보낸 페이지)을 확인한다."""
+        origin = self.headers.get("Origin")
+        if self.headers.get("Host") in self.allowed_hosts and (
+                not origin or origin in tuple(f"http://{h}" for h in self.allowed_hosts)):
             return True
         self.send_json({"error": "허용되지 않은 접근입니다."}, 403)
         return False
@@ -1291,11 +1425,15 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             return self.send_bytes((HERE / "pcap_viewer.html").read_bytes(), "text/html; charset=utf-8")
         if url.path == "/api/status":
+            if v is None:  # 파일 없이 띄웠다: 화면에서 고른다
+                return self.send_json({"state": "empty", "recent": recent_files(), "picker": picker_available()})
             status = dict(v.status)
-            status["job"] = v.job
+            status.update(job=v.job, path=str(v.pcap), picker=picker_available())
             if status["state"] == "ready":
                 status["summary"] = v.summary()
             return self.send_json(status)
+        if v is None:
+            return self.send_json({"error": "pcap 파일을 먼저 여세요."}, 409)
         if v.status["state"] != "ready":
             return self.send_json({"error": "아직 색인을 만드는 중입니다."}, 409)
         if url.path == "/api/flows":
@@ -1339,11 +1477,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def post(self):
         v = self.viewer
-        if "application/json" not in self.headers.get("Content-Type", ""):  # 다른 사이트의 폼 전송을 막는다
+        # 다른 사이트의 폼 전송을 막는다. "text/plain; x=application/json"처럼 꾸민 것도 걸러지게 형식만 본다
+        if self.headers.get_content_type() != "application/json":
             return self.send_json({"error": "없는 주소입니다."}, 404)
         opts = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 4 << 20)) or b"{}")
         if not isinstance(opts, dict):
             raise ValueError("형식이 잘못됐습니다.")
+        if self.path in ("/api/pick", "/api/load"):
+            try:
+                if self.path == "/api/pick":  # 파일 열기 창(고를 때까지 기다린다). 지금 pcap이나 최근 pcap의 폴더에서 연다
+                    recent = recent_files()
+                    near = v.pcap if v else Path(recent[0]) if recent else None
+                    return self.send_json({"path": pick_file(str(near.parent) if near else "")})
+                pcap = check_pcap(opts.get("path"))  # 다른 pcap 열기
+            except ValueError as e:  # 이유만 짧게 보여준다
+                return self.send_json({"error": str(e)}, 400)
+            self.opener.open(pcap)
+            return self.send_json({"loaded": str(pcap)})
+        if v is None:
+            return self.send_json({"error": "pcap 파일을 먼저 여세요."}, 409)
         if v.status["state"] != "ready":
             return self.send_json({"error": "아직 색인을 만드는 중입니다."}, 409)
         if self.path == "/api/analyze":
@@ -1382,8 +1534,9 @@ def index_path(pcap, user_path):
 
 def main():
     ap = argparse.ArgumentParser(description="대용량 pcap을 연결 목록 → 상세 보기 2단계로 보는 로컬 뷰어")
-    ap.add_argument("pcap", type=Path)
-    ap.add_argument("--port", type=int, default=8765, help="뷰어 포트 (기본: %(default)s)")
+    ap.add_argument("pcap", nargs="?", help="열 pcap/pcapng 파일. 주지 않으면 화면의 'pcap 열기'로 고른다")
+    ap.add_argument("--port", type=int,
+                    help=f"뷰어 포트 (기본: {DEFAULT_PORT}. 다른 뷰어가 쓰고 있으면 다음 번호를 쓴다)")
     ap.add_argument("--keylog", help="HTTPS 복호화용 TLS key log 파일 (상세 보기에 적용)")
     ap.add_argument("--tshark", help="tshark 실행 파일 경로")
     ap.add_argument("--index", help="색인 파일 경로 (기본: <pcap>.pvidx)")
@@ -1396,24 +1549,36 @@ def main():
     args = ap.parse_args()
     if args.python_index:
         os.environ["PCAP_INDEXER"] = "python"
-    pcap = args.pcap.resolve()
-    if not pcap.is_file():
-        sys.exit(f"파일이 없습니다: {pcap}")
+    try:
+        pcap = check_pcap(args.pcap) if args.pcap else None
+    except ValueError as e:
+        sys.exit(str(e))
     tshark = find_tshark(args.tshark)
     if not tshark:
         print("[안내] tshark가 없어 --keylog로 HTTPS를 푸는 기능만 쓸 수 없습니다. 나머지는 모두 됩니다.")
 
-    viewer = Viewer(pcap, index_path(pcap, args.index), tshark, args.keylog)
-    viewer.eager_bodies = not args.lazy_bodies
-    Handler.viewer = viewer
-    try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    except OSError as e:
-        sys.exit(f"포트 {args.port}를 열 수 없습니다({e.strerror}). --port로 다른 포트를 지정하세요.")
-    Handler.allowed_hosts = (f"127.0.0.1:{args.port}", f"localhost:{args.port}")
-    threading.Thread(target=viewer.index, args=(args.reindex,), daemon=True).start()
-    url = f"http://127.0.0.1:{args.port}/"
-    print(f"뷰어 주소: {url}\n색인 파일: {viewer.db}\n끝내려면 Ctrl+C")
+    server = error = None
+    for port in [args.port] if args.port else range(DEFAULT_PORT, DEFAULT_PORT + 10):
+        try:
+            server = Server(("127.0.0.1", port), Handler)
+            break
+        except OSError as e:
+            error = e
+    if not server:
+        tried = args.port or f"{DEFAULT_PORT}~{DEFAULT_PORT + 9}"
+        sys.exit(f"포트 {tried}를 열 수 없습니다({error.strerror or error}). --port로 다른 포트를 지정하세요.")
+    port = server.server_address[1]
+    if not args.port and port != DEFAULT_PORT:
+        print(f"포트 {DEFAULT_PORT}은(는) 다른 뷰어나 프로그램이 쓰고 있어 {port}을(를) 씁니다.")
+    Handler.allowed_hosts = (f"127.0.0.1:{port}", f"localhost:{port}")
+    opener = Handler.opener = Opener(tshark, args.keylog, not args.lazy_bodies)
+    url = f"http://127.0.0.1:{port}/"
+    print(f"뷰어 주소: {url}\n끝내려면 이 창을 닫거나 Ctrl+C", flush=True)
+    if os.name == "nt" and os.environ.get("PCAP_VIEWER_LAUNCHER"):  # pcap_viewer.bat으로 띄운 창의 제목
+        import ctypes
+        ctypes.windll.kernel32.SetConsoleTitleW(f"pcap 뷰어 {url} - 이 창을 닫으면 뷰어가 꺼집니다")
+    if pcap:
+        opener.open(pcap, args.index, args.reindex)
     if not args.no_browser:
         webbrowser.open(url)
     try:
@@ -1421,7 +1586,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        shutil.rmtree(viewer.tmp, ignore_errors=True)
+        for viewer in opener.viewers:
+            shutil.rmtree(viewer.tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

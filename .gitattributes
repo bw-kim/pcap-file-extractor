@@ -1,0 +1,2 @@
+# 배치 파일은 CRLF여야 cmd가 제대로 읽는다(깃허브 ZIP으로 받아도 CRLF로 나오게)
+*.bat text eol=crlf

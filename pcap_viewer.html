@@ -34,6 +34,21 @@ header h1 { font-size: 16px; margin: 0; }
 header .stat { color: var(--muted); font-size: 13px; }
 header .stat b { color: var(--text); font-weight: 600; }
 
+#openBtn { margin-left: auto; align-self: center; }
+#start { padding: 48px 16px; max-width: 760px; width: 100%; margin: 0 auto; }
+#start h2 { font-size: 20px; margin: 0 0 18px; }
+#start .big { font-size: 16px; padding: 8px 22px; }
+#pathForm { display: flex; gap: 8px; margin-top: 16px; }
+#pathIn { flex: 1; min-width: 0; font-family: var(--mono); }
+#startMsg { margin-top: 10px; min-height: 1.5em; white-space: pre-wrap; }
+#startMsg.err { color: var(--bad); }
+#recentBox h3 { font-size: 14px; margin: 22px 0 6px; color: var(--muted); font-weight: 600; }
+#recent { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
+#recent li + li { border-top: 1px solid var(--line); }
+#recent button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; padding: 7px 12px; background: none; }
+#recent button:hover { background: var(--hover); }
+#recent .dir { display: block; color: var(--muted); font-size: 12px; font-family: var(--mono); word-break: break-all; }
+#start .hint { margin-top: 24px; font-size: 13px; }
 #progress { padding: 40px 16px; text-align: center; }
 #progress .bar { width: min(520px, 90%); height: 10px; margin: 14px auto; background: var(--line); border-radius: 5px; overflow: hidden; }
 #progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
@@ -231,9 +246,22 @@ tbody tr:hover td.keycol { background: var(--hover); }
 <header>
   <h1 id="title">pcap 뷰어</h1>
   <span class="stat" id="stats"></span>
+  <button type="button" id="openBtn" hidden title="다른 pcap 파일을 엽니다">pcap 열기…</button>
 </header>
 
 <div id="warn" hidden></div>
+
+<div id="start" hidden>
+  <h2>pcap 파일을 여세요</h2>
+  <button type="button" id="startPick" class="primary big">pcap 파일 열기…</button>
+  <form id="pathForm">
+    <input id="pathIn" spellcheck="false" autocomplete="off" placeholder="또는 파일 경로를 붙여 넣고 Enter   예: D:\캡처\big.pcap">
+    <button type="submit">열기</button>
+  </form>
+  <div id="startMsg" class="muted"></div>
+  <div id="recentBox" hidden><h3>최근에 연 파일</h3><ul id="recent"></ul></div>
+  <p class="muted hint">탐색기에서 pcap 파일을 <b>pcap_viewer.bat</b> 아이콘 위로 끌어다 놓아도 바로 열립니다.</p>
+</div>
 
 <div id="progress">
   <div id="progText">색인을 만드는 중…</div>
@@ -705,16 +733,22 @@ const post = (path, body) => api(path, { method: "POST", headers: { "Content-Typ
 async function poll() {
   let s;
   try { s = await api("/api/status"); } catch (e) { $("progText").textContent = "서버에 연결할 수 없습니다: " + e.message; return; }
+  if (s.state === "empty") return showStart(s);
+  openState.path = s.path;
+  openState.picker = s.picker;
+  $("openBtn").hidden = false;
+  $("title").textContent = s.path.split(/[\\/]/).pop();
+  $("title").title = s.path;
   if (s.state === "indexing") {
     const pct = s.size ? s.read / s.size * 100 : 0;
     $("progBar").style.width = pct.toFixed(1) + "%";
     $("progText").textContent = `색인을 만드는 중… ${pct.toFixed(0)}% (${fmtBytes(s.read)} / ${fmtBytes(s.size)}, 패킷 ${num(s.packets)}개)`;
     return setTimeout(poll, 500);
   }
-  if (s.state === "error") { $("progText").textContent = "색인을 만들지 못했습니다: " + s.error; return; }
+  if (s.state === "error") { $("progText").textContent = "색인을 만들지 못했습니다: " + s.error + "  (위의 'pcap 열기…'로 다른 파일을 열 수 있습니다)"; return; }
+  if (s.state !== "ready") return setTimeout(poll, 500);  // 다른 창에서 다른 pcap을 열어 바뀌는 중
   const m = s.summary;
   document.title = m.file + " - pcap 뷰어";
-  $("title").textContent = m.file;
   const stats = [["크기", fmtBytes(m.size)], ["패킷", num(m.packets)], ["연결", num(m.flows)], ["HTTP 요청", num(m.http)],
     ["기간", m.first == null ? "-" : `${fmtTime(m.first)} ~ ${fmtTime(m.last)}`]];
   $("stats").replaceChildren(...stats.flatMap(([k, v]) => [k + " ", el("b", { textContent: v }), "   "]));
@@ -1467,7 +1501,87 @@ $("allBtn").onclick = () => {
     startJob("/api/extract", filterOpts("files"));
 };
 
-poll();
+// ---------------------------------------------------------------- pcap 열기
+// 브라우저는 고른 파일의 경로를 알려 주지 않으므로, 열기 창은 뷰어(파이썬)가 띄우고 그 경로로 연다.
+const openState = { path: "", picker: true, busy: false };
+function openMsg(text, err = true) {
+  if (!$("start").hidden) { $("startMsg").textContent = text; $("startMsg").classList.toggle("err", err); }
+  else if (text) alert(text);
+}
+function showStart(s) {
+  $("progress").hidden = true;
+  $("start").hidden = false;
+  $("openBtn").hidden = true;
+  openState.picker = s.picker;
+  $("startPick").hidden = !s.picker;
+  if (!s.picker) openMsg("이 파이썬에는 파일 열기 창이 없습니다. 파일 경로를 붙여 넣어 여세요.", false);
+  $("recentBox").hidden = !s.recent.length;
+  $("recent").replaceChildren(...s.recent.map(path => {
+    const cut = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+    const b = el("button", { type: "button", title: path }, el("b", { textContent: path.slice(cut + 1) }),
+      el("span", { className: "dir", textContent: path.slice(0, cut + 1) }));
+    b.onclick = () => loadPcap(path);
+    return el("li", {}, b);
+  }));
+  (s.picker ? $("startPick") : $("pathIn")).focus();
+}
+async function canLeave() {  // 지금 pcap에서 하던 일이 멈춰도 되는지
+  let s = {};
+  try { s = await api("/api/status"); } catch (e) { return true; }
+  if (s.job && s.job.state === "running") return confirm("진행 중인 작업(본문 읽기·CSV 저장·파일 추출)이 멈춥니다. 다른 pcap을 열까요?");
+  if (s.state === "indexing") return confirm("지금 pcap의 색인을 만드는 중입니다. 멈추고 다른 pcap을 열까요?");
+  return true;
+}
+async function loadPcap(path) {
+  if (openState.busy) return;
+  if (!$("start").hidden) openMsg("여는 중…", false);
+  try {
+    await post("/api/load", { path });
+    location.reload();  // 새 pcap: 화면을 처음 상태로
+  } catch (e) { openMsg(e.message); }
+}
+async function choosePcap() {
+  if (openState.busy || !await canLeave()) return;
+  if (!openState.picker) {  // 열기 창을 못 띄우는 파이썬
+    const path = prompt("열 pcap 파일의 경로를 붙여 넣으세요");
+    if (path) loadPcap(path);
+    return;
+  }
+  openState.busy = true;
+  const buttons = [$("openBtn"), $("startPick")], labels = buttons.map(b => b.textContent);
+  buttons.forEach(b => { b.disabled = true; b.textContent = "열기 창에서 고르세요…"; });
+  if (!$("start").hidden) openMsg("", false);
+  let path = "";
+  try { path = (await post("/api/pick", {})).path; } catch (e) { openMsg(e.message); }
+  openState.busy = false;
+  buttons.forEach((b, i) => { b.disabled = false; b.textContent = labels[i]; });
+  if (path) loadPcap(path);
+}
+$("openBtn").onclick = $("startPick").onclick = choosePcap;
+$("pathForm").onsubmit = async e => {
+  e.preventDefault();
+  if ($("pathIn").value.trim()) loadPcap($("pathIn").value);
+};
+// pcap을 이 페이지에 끌어다 놓으면: 브라우저가 파일을 열어 버리지 않게 막고, 열 수 있는 방법을 알린다
+const draggingFiles = e => [...(e.dataTransfer && e.dataTransfer.types || [])].includes("Files");
+window.addEventListener("dragover", e => { if (draggingFiles(e)) e.preventDefault(); });
+window.addEventListener("drop", e => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  const f = e.dataTransfer.files[0];
+  openMsg(`브라우저는 끌어다 놓은 파일${f ? `(${f.name})` : ""}의 위치를 알려 주지 않아 여기서는 열 수 없습니다.\n`
+    + "'pcap 열기'로 고르거나, 탐색기에서 pcap_viewer.bat 아이콘 위로 끌어다 놓으세요.");
+});
+// 다른 창(탭)에서 다른 pcap을 열었으면, 이 창으로 돌아올 때 새로 고친다(목록과 서버의 pcap이 어긋나지 않게)
+window.addEventListener("focus", async () => {
+  if (!openState.path) return;
+  try { const s = await api("/api/status"); if (s.path !== openState.path) location.reload(); } catch (e) { /* 서버가 꺼졌다 */ }
+});
+
+if (location.protocol === "file:") {  // html 파일을 직접 열었다: 뷰어 서버가 있어야 한다
+  $("progress").replaceChildren(el("div", { textContent: "이 html 파일은 직접 열어서는 동작하지 않습니다." }),
+    el("div", { className: "muted", textContent: "pcap_viewer.bat을 더블클릭하면 뷰어가 이 화면을 브라우저에 알맞게 띄웁니다." }));
+} else poll();
 </script>
 </body>
 </html>
