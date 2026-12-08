@@ -10,6 +10,13 @@
     python pcap_viewer.py big.pcap --port 9000 --keylog sslkeys.log
 """
 
+import sys
+
+# 옛 파이썬은 아래 모듈을 읽다가 알아보기 힘든 문법 오류로 멈추므로, 먼저 버전을 보고 이유를 알린다.
+if sys.version_info < (3, 11):
+    sys.exit("파이썬 3.11 이상이 필요합니다(지금 %s). https://www.python.org/downloads/ 에서 받아 설치하세요."
+             % sys.version.split()[0])
+
 import argparse
 import array
 import bisect
@@ -21,7 +28,6 @@ import os
 import re
 import shutil
 import sqlite3
-import sys
 import tempfile
 import threading
 import time

@@ -358,6 +358,9 @@ def file_sha256(path):
 
 
 def main():
+    if sys.version_info < (3, 11):  # hashlib.file_digest 등 3.11 기능을 쓴다
+        sys.exit("파이썬 3.11 이상이 필요합니다(지금 %s). https://www.python.org/downloads/ 에서 받아 설치하세요."
+                 % sys.version.split()[0])
     ap = argparse.ArgumentParser(description="pcap에서 파일과 HTTP 요청/응답을 추출")
     ap.add_argument("pcap", type=Path)
     ap.add_argument("-i", "--ip", action="append",
@@ -384,7 +387,8 @@ def main():
     except ValueError as e:
         sys.exit(f"IP 형식 오류: {e}")
     protocols = [p.strip() for p in args.protocols.split(",") if p.strip()]
-    if unknown := set(protocols) - set(PROTOCOLS):
+    unknown = set(protocols) - set(PROTOCOLS)
+    if unknown:
         sys.exit(f"지원하지 않는 프로토콜: {', '.join(unknown)}")
     do_files = args.mode in ("all", "files")
     do_http = args.mode in ("all", "http")
