@@ -96,7 +96,7 @@ th .fb { margin-left: 5px; padding: 0 5px; border: 1px solid var(--line); border
 th .fb:hover { color: var(--accent); border-color: var(--accent); }
 th .fb.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 #fpop { position: fixed; z-index: 15; width: 310px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
-  padding: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.25); font-size: 13px; }
+  padding: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.25); font-size: 13px; overflow-y: auto; }
 #fpop[hidden] { display: none; }
 #fpop h4 { margin: 0 0 8px; font-size: 13px; font-family: var(--mono); word-break: break-all; }
 #fpop .line { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; flex-wrap: wrap; }
@@ -275,7 +275,7 @@ tbody tr:hover td.keycol { background: var(--hover); }
       placeholder="검색식  (누르면 항목·예제가 나옵니다. 목록의 칸을 오른쪽 클릭해도 됩니다)  예: ip.addr == 10.0.0.5 &amp;&amp; http.response.code &gt;= 500"><div id="qsug" hidden></div>
       <button type="button" id="helpBtn" aria-expanded="false" title="검색식 도움말">?</button></span>
     <span class="grp"><input id="fKw" class="wide" placeholder="본문에 포함된 글자"
-      title="요청·응답 데이터 안에서 글자를 찾습니다. 파일 전체를 한 번 훑으므로 큰 파일은 시간이 걸립니다.">
+      title="요청·응답 데이터 안에서 글자를 찾습니다. 패킷을 받은 그대로 훑으므로 gzip 등으로 압축된 본문, HTTPS처럼 암호화된 내용, 두 패킷에 걸쳐 나뉜 글자는 찾지 못합니다. 압축된 JSON 응답 안의 값은 '본문 키 열 추가'의 키로 찾으세요(검색식 resp.키 contains &quot;글자&quot;). 파일 전체를 한 번 훑으므로 큰 파일은 시간이 걸립니다.">
     <select id="fKwSide" title="어느 쪽 데이터에서 찾을지">
       <option value="any">요청·응답 모두</option><option value="req">요청에서</option><option value="resp">응답에서</option>
     </select></span>
@@ -341,7 +341,7 @@ tbody tr:hover td.keycol { background: var(--hover); }
     <span id="actions" hidden>
       <span class="http-only"><button type="button" id="keysBtn">본문 키 열 추가…</button></span>
       <span class="http-only" id="chips"></span>
-      <label class="files-only"><input type="checkbox" id="fWeb" checked> 웹페이지·API 응답(html, json, js, css) 제외</label>
+      <label class="files-only" title="형식이 html·json·js·css·xml인 응답과, 일반 글자(text/plain)·형식이 비어 있는 응답을 숨깁니다. 파일 이름이 붙어 온 응답(Content-Disposition)은 형식과 상관없이 보입니다. 유출된 글자·CSV를 찾을 때는 체크를 푸세요."><input type="checkbox" id="fWeb" checked> 웹페이지·API·글자 응답 제외</label>
       <span class="files-only"><button type="button" id="pickBtn" disabled>선택한 파일 추출</button></span>
       <span class="files-only"><button type="button" id="allBtn">조건에 맞는 파일 모두 추출</button></span>
     </span>
@@ -447,10 +447,14 @@ const el = (tag, props = {}, ...kids) => {
   node.append(...kids);
   return node;
 };
+const LOST = "뷰어 프로그램(검은 창)과 연결이 끊겼습니다. 그 창을 닫았다면 pcap_viewer.bat을 다시 실행하세요.";
 const api = async (path, opts) => {
-  const res = await fetch(path, opts);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  let res, data;
+  try { res = await fetch(path, opts); } catch (e) { throw new Error(LOST); }  // 브라우저 원문(Failed to fetch) 대신
+  try { data = await res.json(); } catch (e) {
+    throw new Error(res.ok ? "서버 응답을 읽지 못했습니다. 다시 해 보세요." : `서버 오류(${res.status})`);
+  }
+  if (!res.ok) throw new Error(data.error || `서버 오류(${res.status})`);
   return data;
 };
 const fmtBytes = n => n == null ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB"
@@ -572,7 +576,9 @@ const colLabel = c => ({ cport: "출발지 포트", sport: "목적지 포트" }[
 const valueText = v => v == null || v === "" ? "(빈 값)" : cellText(v);
 function filterText(f) {
   const parts = [];
-  if (f.values) parts.push(f.values.length > 3 ? `${f.values.slice(0, 3).map(valueText).join(", ")} 외 ${f.values.length - 3}개` : f.values.map(valueText).join(", ") || "(없음)");
+  const list = vs => vs.length > 3 ? `${vs.slice(0, 3).map(valueText).join(", ")} 외 ${vs.length - 3}개` : vs.map(valueText).join(", ");
+  if (f.values) parts.push(list(f.values) || "(없음)");
+  if (f.except) parts.push(`${list(f.except)} 빼고`);
   if (f.contains) parts.push(`'${f.contains}' 포함`);
   if (f.min != null) parts.push(`≥ ${f.min}`);
   if (f.max != null) parts.push(`≤ ${f.max}`);
@@ -597,6 +603,7 @@ async function openFilter(col, th) {
   const r = th.getBoundingClientRect();
   pop.style.left = Math.max(8, Math.min(r.left, innerWidth - 322)) + "px";
   pop.style.top = r.bottom + 2 + "px";
+  pop.style.maxHeight = Math.max(200, innerHeight - r.bottom - 10) + "px";  // 낮은 창에서도 '적용'까지 내려 볼 수 있게
   pop.hidden = false;
   const btn = (text, fn, cls) => { const b = el("button", { type: "button", textContent: text, className: cls || "" }); b.onclick = fn; return b; };
   const sortBy = dir => () => { state.sort[tab] = [col[0], dir]; reload(); };
@@ -606,7 +613,16 @@ async function openFilter(col, th) {
   const find = el("input", { type: "text", placeholder: "값 찾기" });
   const vals = el("div", { className: "vals" }, el("p", { className: "muted", style: "margin:6px 8px", textContent: "값을 불러오는 중…" }));
   const info = el("div", { className: "muted", style: "margin-bottom:8px" });
+  const restNote = el("div", { className: "muted", style: "margin-bottom:8px", hidden: true });
   let entries = [];  // [값(빈 값은 null), 건수, 체크 여부]
+  // 값이 많아 목록에 다 못 보여 줄 때, 목록 밖 값을 남길지(체크 푼 값만 뺌) 뺄지(체크한 값만 봄).
+  // '모두 해제'를 누르면 빼는 쪽, '모두 선택'을 누르면 남기는 쪽이 된다
+  let rest = !cur.values, more = false;
+  const drawRest = () => {
+    restNote.hidden = !more;
+    restNote.textContent = rest ? "목록에 없는 나머지 값은 그대로 보입니다(체크를 푼 값만 뺍니다)."
+      : "목록에 없는 나머지 값은 빠집니다(체크한 값만 봅니다).";
+  };
   const draw = () => {
     const text = find.value.trim().toLowerCase();
     vals.replaceChildren(...entries.filter(e => !text || valueText(e[0]).toLowerCase().includes(text)).map(e => {
@@ -615,14 +631,22 @@ async function openFilter(col, th) {
       return el("label", {}, box, el("span", { className: "v", textContent: valueText(e[0]), title: valueText(e[0]) }), el("span", { className: "n", textContent: num(e[1]) }));
     }));
   };
-  const setShown = on => { const text = find.value.trim().toLowerCase(); entries.forEach(e => { if (!text || valueText(e[0]).toLowerCase().includes(text)) e[2] = on; }); draw(); };
+  const setShown = on => {
+    const text = find.value.trim().toLowerCase();
+    entries.forEach(e => { if (!text || valueText(e[0]).toLowerCase().includes(text)) e[2] = on; });
+    if (!text) rest = on;
+    draw(); drawRest();
+  };
   find.oninput = draw;
   const apply = () => {
     const f = {};
     if (contains.value.trim()) f.contains = contains.value.trim();
     if (min.value !== "") f.min = Number(min.value);
     if (max.value !== "") f.max = Number(max.value);
-    if (entries.length && entries.some(e => !e[2])) f.values = entries.filter(e => e[2]).map(e => e[0]);
+    if (entries.length && (entries.some(e => !e[2]) || (more && !rest))) {
+      if (rest) f.except = entries.filter(e => !e[2]).map(e => e[0]);
+      else f.values = entries.filter(e => e[2]).map(e => e[0]);
+    }
     if (Object.keys(f).length) state.filters[tab][id] = f; else delete state.filters[tab][id];
     reload();
   };
@@ -634,7 +658,7 @@ async function openFilter(col, th) {
       btn("열 숨기기", () => { pop.hidden = true; hideColumn(id, true); })),
     el("div", { className: "line" }, ...(NUMERIC.has(id) ? [min, "~", max] : [contains])),
     el("div", { className: "line" }, find, btn("모두 선택", () => setShown(true)), btn("모두 해제", () => setShown(false))),
-    vals, info,
+    vals, info, restNote,
     ...(fieldOf(col) ? [el("div", { className: "line" }, el("span", { className: "muted", textContent: "검색식 항목" }), el("code", { textContent: fieldOf(col) }),
       btn("검색식에 넣기", () => { pop.hidden = true; insertField(fieldOf(col) + " == "); }))] : []),
     el("div", { className: "line", style: "margin:0" }, btn("적용", apply, "primary"), btn("이 열 필터 지우기", () => { delete state.filters[tab][id]; reload(); }),
@@ -647,10 +671,13 @@ async function openFilter(col, th) {
     const d = await api("/api/values?" + p);
     const merged = new Map();
     for (const [v, n] of d.values) { const k = v == null || v === "" ? null : v; merged.set(k, (merged.get(k) || 0) + n); }
-    const picked = cur.values ? new Set(cur.values.map(v => v == null || v === "" ? null : v)) : null;
-    entries = [...merged].map(([v, n]) => [v, n, picked ? picked.has(v) : true]);
-    info.textContent = `값 ${num(entries.length)}종류` + (d.more ? " (많아서 건수 많은 순으로 앞쪽만 표시. 나머지는 '포함하는 글자'로 거르세요)" : "") + " · 다른 조건이 적용된 결과 기준";
-    draw();
+    const norm = v => v == null || v === "" ? null : v;
+    const picked = cur.values ? new Set(cur.values.map(norm)) : null;
+    const skipped = cur.except ? new Set(cur.except.map(norm)) : null;
+    entries = [...merged].map(([v, n]) => [v, n, picked ? picked.has(v) : skipped ? !skipped.has(v) : true]);
+    more = d.more;
+    info.textContent = `값 ${num(entries.length)}종류` + (more ? ` 넘게 있음 (건수 많은 순으로 앞쪽만 표시. 목록에 없는 값은 ${NUMERIC.has(id) ? "'최소~최대'" : "'포함하는 글자'"}로 거르세요)` : "") + " · 다른 조건이 적용된 결과 기준";
+    draw(); drawRest();
   } catch (e) {
     vals.replaceChildren(el("p", { className: "s4", style: "margin:6px 8px", textContent: e.message }));
   }
@@ -732,7 +759,7 @@ const post = (path, body) => api(path, { method: "POST", headers: { "Content-Typ
 // ---------------------------------------------------------------- 색인 진행
 async function poll() {
   let s;
-  try { s = await api("/api/status"); } catch (e) { $("progText").textContent = "서버에 연결할 수 없습니다: " + e.message; return; }
+  try { s = await api("/api/status"); } catch (e) { $("progText").textContent = e.message; return; }
   if (s.state === "empty") return showStart(s);
   openState.path = s.path;
   openState.picker = s.picker;
@@ -994,6 +1021,7 @@ async function loadMore() {
     const data = await api(`/api/${tab}?${query()}`);
     if (token !== state.token) return;
     state.total = data.total;
+    if (!state.offset) state.webhidden = data.webhidden || 0;
     $("qmsg").className = "";
     $("qmsg").textContent = (data.notes || []).join(" / ");
     $("qmsg").hidden = !$("qmsg").textContent;
@@ -1031,7 +1059,8 @@ async function loadMore() {
     });
     $("rows").append(frag);
     state.offset += data.rows.length;
-    $("count").textContent = `${num(state.total)}건 중 ${num(state.offset)}건 표시`;
+    $("count").textContent = `${num(state.total)}건 중 ${num(state.offset)}건 표시`
+      + (tab === "files" && state.webhidden ? ` · 웹페이지·API·글자 응답 ${num(state.webhidden)}건 숨김` : "");
     $("more").textContent = state.offset < state.total ? "아래로 내리면 더 불러옵니다" : state.total ? "" : "조건에 맞는 항목이 없습니다";
   } catch (e) {
     if (token === state.token) {

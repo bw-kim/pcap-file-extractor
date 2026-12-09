@@ -12,9 +12,11 @@
 import ipaddress
 import re
 
+from pcap_index import IP_PROTOS, PORT_APPS
+
 TOKEN = re.compile(r"""\s*(?:
     (?P<str>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')
-  | (?P<op>&&|\|\||==|!=|>=|<=|[!<>(){}~,])
+  | (?P<op>&&|\|\||==|!=|>=|<=|=|[!<>(){}~,])
   | (?P<word>[^\s()&|!=<>{}~,"']+)
 )""", re.X)
 WORD_OPS = {"and": "&&", "or": "||", "not": "!", "eq": "==", "ne": "!=", "gt": ">", "ge": ">=", "lt": "<",
@@ -62,10 +64,30 @@ BARE = {"http.request": ("h", "(h.method != '')"), "http.response": ("h", "(h.st
 PAYLOAD = {"request": "req", "req": "req", "response": "resp", "resp": "resp", "payload": "any", "frame": "any",
            "data": "any", "tcp": "any", "udp": "any", "http": "any", "body": "any"}
 SIZE_SUFFIX = {"k": 1 << 10, "kb": 1 << 10, "m": 1 << 20, "mb": 1 << 20, "g": 1 << 30, "gb": 1 << 30}
+# 이름만 써서 찾을 수 있는 프로토콜: 색인기가 연결에 붙이는 이름들(그 밖에는 IP-47 같은 번호 이름)
+APP_NAMES = {a.lower() for a in PORT_APPS.values()} | {p.lower() for p in IP_PROTOS.values()}
+FIELD_HEADS = {"http", "ip", "ipv6", "tcp", "udp", "tls", "dns", "frame", "req", "resp"}
 
 
 class QueryError(ValueError):
     pass
+
+
+def bare_hint(name):
+    """항목 이름도 프로토콜 이름도 아닌 낱말 하나만 쓴 경우, 무엇을 찾으려 했을지 짐작해 쓰는 법을 알려 준다."""
+    try:
+        ipaddress.ip_network(name, strict=False)
+        return f"IP만 써서는 찾을 수 없습니다. ip.addr == {name} 처럼 쓰세요."
+    except ValueError:
+        pass
+    if name.isdigit():
+        return f"숫자만 써서는 찾을 수 없습니다. 포트라면 port == {name} 처럼 쓰세요."
+    if "." in name and name.split(".", 1)[0].lower() in FIELD_HEADS:
+        return f"모르는 항목입니다: {name}  (쓸 수 있는 항목은 검색식 칸을 누르거나 ? 도움말에서 보세요)"
+    if "." in name:
+        return f"주소 이름이면 host contains \"{name}\" 처럼 쓰세요. (낱말만 쓰면 프로토콜 이름으로 읽습니다)"
+    return (f"모르는 프로토콜 이름입니다: {name}. 주소(URL)에서 찾으려면 uri contains \"{name}\", "
+            f"본문에서 찾으려면 payload contains \"{name}\" 처럼 쓰세요.")
 
 
 def json_path(key):
@@ -99,13 +121,16 @@ def tokenize(text):
             break
         m = TOKEN.match(text, pos)
         if not m:
+            rest = text[pos:].lstrip()
+            if rest[:1] in ("&", "|"):
+                raise QueryError(f"'{rest[0]}' 하나만은 쓸 수 없습니다. '그리고'는 &&, '또는'은 || 로 씁니다.")
             raise QueryError(f"{pos + 1}번째 글자부터 읽을 수 없습니다: {text[pos:pos + 15]!r}")
         pos = m.end()
         if m.group("str"):
             # \" 와 \' 만 푼다. 정규식의 \. 같은 표기는 그대로 둔다.
             tokens.append(("str", re.sub(r"""\\(["'])""", r"\1", m.group("str")[1:-1])))
         elif m.group("op"):
-            tokens.append(("op", m.group("op")))
+            tokens.append(("op", "==" if m.group("op") == "=" else m.group("op")))  # = 하나도 같다는 뜻으로 받는다
         else:
             word = m.group("word")
             tokens.append(("op", WORD_OPS[word.lower()]) if word.lower() in WORD_OPS else ("word", word))
@@ -187,6 +212,8 @@ class Compiler:
                 level, _, cols, extra = FIELDS[key]
                 cond = "(" + " OR ".join(f"({c} IS NOT NULL AND {c} != '')" for c in cols) + ")"
                 return self.wrap(level, f"({cond} AND {extra})" if extra else cond)
+            if key not in APP_NAMES and not re.fullmatch(r"ip-\d+", key):
+                raise QueryError(bare_hint(name))
             self.params += [name, {"tcp": 6, "udp": 17, "icmp": 1, "icmpv6": 58}.get(key, -1)]
             return "(f.app = ? COLLATE NOCASE OR f.proto = ?)"
         self.take()

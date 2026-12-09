@@ -25,6 +25,7 @@ import functools
 import importlib.util
 import ipaddress
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -81,7 +82,7 @@ HTTP_COLS = {"cip": "f.cip", "cport": "f.cport", "sip": "f.sip", "sport": "f.spo
              "host": "h.host", "uri": "h.uri", "status": "h.status", "resp_type": "h.resp_type",
              "req_len": "h.req_len", "resp_len": "h.resp_len", "fname": "h.fname"}
 VALUES_MAX = 500         # 열 필터에 보여줄 값 종류 수
-# 파일 탭에서 '웹페이지·API 응답 제외'를 켰을 때 빼는 형식
+# 파일 탭에서 '웹페이지·API·글자 응답 제외'를 켰을 때 빼는 형식(text/plain·빈 형식도 뺀다, 파일 이름이 있으면 남김)
 WEB_TYPES = ("json", "html", "javascript", "css", "xml")
 LONE_SURROGATE = re.compile("[\ud800-\udfff]")  # JSON 본문에 \\ud800처럼 짝 없이 적힌 대리 문자(저장소에 넣을 수 없다)
 
@@ -222,6 +223,34 @@ def csv_cell(value):
         except ValueError:
             return "'" + value
     return "" if value is None else value
+
+
+MIME = mimetypes.MimeTypes()  # 윈도우 레지스트리를 읽지 않는 기본 표: PC마다 확장자가 달라지지 않게
+RE_DISPOSITION = re.compile(r"""filename\*?\s*=\s*(?:UTF-8'')?["']?([^"';]+)""", re.I)
+
+
+def body_name(flow_id, n, side, tx):
+    """상세 화면에서 본문을 저장할 이름. 응답은 받은 파일 이름(Content-Disposition) → 주소의 마지막 조각 순으로 쓰고,
+    확장자가 없으면 형식(Content-Type)에 맞는 확장자를 붙인다. 앞에 연결 번호를 붙여 어디서 온 것인지 알게 한다."""
+    headers = tx.get("resp_headers", []) if side == "resp" else tx.get("req_headers", [])
+
+    def header(name):
+        return next((h.split(":", 1)[1].strip() for h in headers if h.lower().startswith(name + ":")), "")
+
+    name = ""
+    if side == "resp":
+        m = RE_DISPOSITION.search(header("content-disposition"))
+        name = unquote(m.group(1)).strip() if m else ""
+        name = name or unquote(tx.get("uri", "").split("?", 1)[0].rsplit("/", 1)[-1]).strip()
+    name = name or ("response" if side == "resp" else "request")
+    if not Path(name).suffix:
+        ctype = header("content-type").split(";", 1)[0].strip().lower()
+        ext = MIME.guess_extension(ctype) if ctype else None
+        if not ext:  # 표에 없는 형식: 글자로 된 것은 열어 보기 쉽게
+            ext = (".json" if ctype.endswith("+json") else ".xml" if ctype.endswith("+xml") else
+                   ".txt" if ctype.startswith("text/") or ctype == "application/x-www-form-urlencoded" else ".bin")
+        name += ext
+    return px.safe_name(f"flow{flow_id}_{n}_{name}")
 
 
 def load_profiles():
@@ -548,11 +577,13 @@ class Viewer:
             if result["truncated"]:
                 note += f" (너무 많아 앞쪽 {KEYWORD_MAX:,}개에서 멈췄습니다. 결과가 일부일 수 있습니다)"
             notes.append(note)
+        if notes:  # 받은 그대로의 패킷만 훑는다: 없다고 나와도 압축·암호화된 본문에는 있을 수 있다
+            notes[-1] += " · 압축(gzip)·암호화된 본문은 찾지 못합니다"
         return sql, params, results, notes
 
     @staticmethod
     def column_filters(q, ctx, explode=None, neutral=False, skip=None):
-        """열 필터(값 고르기, 포함하는 글자, 최소·최대)를 SQL로. (조건, 값들, 본문 키를 쓰는지)
+        """열 필터(고른 값만 values / 뺀 값 except, 포함하는 글자, 최소·최대)를 SQL로. (조건, 값들, 본문 키를 쓰는지)
         skip: 이 열의 필터는 뺀다(그 열의 값 목록을 뽑을 때)."""
         filters = q.get("filters") or []
         if isinstance(filters, str):
@@ -588,6 +619,14 @@ class Viewer:
                 if len(plain) < len(values):
                     picks.append(f"({expr} IS NULL OR {expr} = '')")
                 parts.append("(" + " OR ".join(picks) + ")" if picks else "0")
+            skipped = item.get("except")  # 체크를 푼 값만 뺀다(목록에 다 못 보여 준 값은 남는다)
+            if isinstance(skipped, list):
+                plain = [v for v in skipped if v is not None and v != ""][:VALUES_MAX]
+                if plain:
+                    parts.append(f"({expr} IS NULL OR {expr} NOT IN ({','.join('?' * len(plain))}))")
+                    params += plain
+                if len(plain) < len(skipped):
+                    parts.append(f"({expr} IS NOT NULL AND {expr} != '')")
             if item.get("contains"):
                 parts.append(f"instr(lower(CAST({expr} AS TEXT)), lower(?)) > 0")
                 params.append(str(item["contains"]))
@@ -735,10 +774,16 @@ class Viewer:
         select = ("h.*, f.cip, f.cport, f.sip, f.sport, f.bytes AS flow_bytes"
                   + "".join(f", {e} AS c{i}" for i, e in enumerate(p["exprs"])))
         con = self.connect(p["results"])
+        hidden = 0
         try:
             total = self.total(con, f"SELECT COUNT(*) {p['base']}{cond}", p["params"], p["results"], True)
             rows = con.execute(f"SELECT {select} {p['base']}{cond} ORDER BY {order} {direction}, h.id LIMIT ? OFFSET ?",
                                p["params"] + [limit, offset]).fetchall()
+            if files and q.get("webskip") in ("1", True, 1) and not offset:  # 웹페이지·글자 응답 제외로 숨은 수
+                every = self.http_parts(dict(q, webskip=""), files)
+                where = " WHERE " + every["sql"] if every["sql"] else ""
+                hidden = self.total(con, f"SELECT COUNT(*) {every['base']}{where}", every["params"],
+                                    every["results"], True) - total
         finally:
             con.close()
         out = []
@@ -746,7 +791,7 @@ class Viewer:
             row = dict(r)
             row["c"] = [row.pop(f"c{i}") for i in range(len(p["cols"]))]
             out.append(row)
-        return {"total": total, "rows": out, "notes": p["notes"],
+        return {"total": total, "rows": out, "notes": p["notes"], "webhidden": hidden,
                 "pending": self.pending(q, files) if p["need_body"] else 0}
 
     def values(self, q):
@@ -1306,13 +1351,15 @@ class Viewer:
         return {"flow": flow, "items": items, "limit": limit, "note": " ".join(notes)}
 
     def body(self, flow_id, n, side):
+        """상세 화면의 '본문 저장': (본문, 저장할 이름)."""
         con = self.connect()
         try:
             flow = self.flow_row(con, flow_id)
         finally:
             con.close()
         txs, _ = self.flow_http(flow)
-        return txs[n - 1].get("resp_body" if side == "resp" else "req_body", b"")
+        tx = txs[n - 1]
+        return tx.get("resp_body" if side == "resp" else "req_body", b""), body_name(flow_id, n, side, tx)
 
     def flow_pcap(self, flow_id):
         con = self.connect()
@@ -1455,9 +1502,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/stream":
             return self.send_json(v.stream(int(q["id"]), int(q.get("max", STREAM_BODY))))
         if url.path == "/api/body":
-            name = f"flow{q['id']}_{q['n']}_{q['side']}.bin"
-            return self.send_bytes(v.body(int(q["id"]), int(q["n"]), q["side"]),
-                                   "application/octet-stream", download=name)
+            data, name = v.body(int(q["id"]), int(q["n"]), q["side"])
+            return self.send_bytes(data, "application/octet-stream", download=name)
         if url.path == "/api/flow.pcap":
             path = v.flow_pcap(int(q["id"]))
             try:  # 큰 연결도 메모리에 올리지 않도록 파일에서 바로 흘려보낸다
